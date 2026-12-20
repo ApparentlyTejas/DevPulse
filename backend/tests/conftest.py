@@ -43,7 +43,7 @@ from app.main import create_app
 
 @pytest.fixture(scope="session")
 def pg_container() -> Iterator[PostgresContainer]:
-    with PostgresContainer("postgres:16-alpine") as pg:
+    with PostgresContainer("pgvector/pgvector:pg16") as pg:
         yield pg
 
 

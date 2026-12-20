@@ -117,6 +117,33 @@ class AISettings(BaseSettings):
     max_retries: int = 2
 
 
+class EmbeddingSettings(BaseSettings):
+    """Similar-incident retrieval (local embedding + reranker models)."""
+
+    model_config = SettingsConfigDict(env_prefix="EMBEDDINGS_", extra="ignore")
+
+    enabled: bool = False
+    embed_model: str = "mixedbread-ai/mxbai-embed-large-v1"
+    rerank_model: str = "BAAI/bge-reranker-base"
+    cache_dir: str = ".model-cache"
+    candidate_k: int = 20
+    fused_k: int = 30
+    top_k: int = 3
+    # Provisional until the evaluation task calibrates them.
+    min_rerank_score: float = 0.35
+    prompt_min_rerank_score: float = 0.6
+    similar_rate_limit_per_minute: int = 60
+    ready_wait_seconds: float = 600.0
+    reconcile_batch_size: int = 100
+    reconcile_max_per_run: int = 1000
+
+    @model_validator(mode="after")
+    def _prompt_threshold_not_below_panel(self) -> EmbeddingSettings:
+        if self.prompt_min_rerank_score < self.min_rerank_score:
+            raise ValueError("prompt_min_rerank_score must be >= min_rerank_score")
+        return self
+
+
 class Settings(BaseSettings):
     """Root application settings.
 
@@ -144,6 +171,7 @@ class Settings(BaseSettings):
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     ai: AISettings = Field(default_factory=AISettings)
+    embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
 
     @property
     def is_production(self) -> bool:
