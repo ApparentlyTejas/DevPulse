@@ -37,6 +37,15 @@ async def test_get_incident_parses_uuid() -> None:
     client.get_incident.assert_awaited_once_with(INCIDENT_ID)
 
 
+async def test_find_similar_incidents_parses_uuid() -> None:
+    client = AsyncMock()
+    client.find_similar_incidents.return_value = [{"id": "1"}]
+    with patch.object(server, "get_client", return_value=client):
+        result = await server.find_similar_incidents(str(INCIDENT_ID))
+    assert result == [{"id": "1"}]
+    client.find_similar_incidents.assert_awaited_once_with(INCIDENT_ID)
+
+
 async def test_create_incident_passes_all_fields() -> None:
     client = AsyncMock()
     client.create_incident.return_value = {"id": str(INCIDENT_ID)}
