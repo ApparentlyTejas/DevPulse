@@ -7,11 +7,10 @@ when the configured model changes.
 
 from __future__ import annotations
 
-from datetime import datetime
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy import ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,8 +35,8 @@ class IncidentEmbedding(Base, TimestampMixin):
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
     model: Mapped[str] = mapped_column(String(200), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    # The incident's updated_at as read when the text was embedded. A write
-    # carrying an older value never overwrites a newer one.
-    source_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # The incident's version when the text was embedded. A write carrying an
+    # older version never overwrites a newer one.
+    source_version: Mapped[int] = mapped_column(Integer, nullable=False)
 
     __table_args__ = (Index("ix_incident_embeddings_org_id", "org_id"),)

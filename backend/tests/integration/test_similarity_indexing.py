@@ -90,19 +90,102 @@ async def test_index_writes_row_with_incident_org(
     assert len(row.embedding) == 1024
 
 
-async def test_index_unchanged_text_returns_unchanged(
+async def _version(factory: Factory, incident_id: UUID) -> int:
+    async with factory() as s:
+        return (
+            await s.execute(select(Incident.version).where(Incident.id == incident_id))
+        ).scalar_one()
+
+
+async def test_incident_version_increments_on_edit_and_status_change(
+    client: AsyncClient, test_session_factory: Factory
+) -> None:
+    email = f"{uuid4().hex[:10]}@example.com"
+    reg = await client.post(AUTH + "/register", json={"email": email, "password": "password99"})
+    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    org = await client.post(
+        ORGS, json={"name": "Org", "slug": f"org-{uuid4().hex[:10]}"}, headers=hdrs
+    )
+    url = f"{ORGS}/{org.json()['id']}/incidents"
+    created = await client.post(url, json={"title": "v", "severity": "sev2"}, headers=hdrs)
+    iid = UUID(created.json()["id"])
+    assert await _version(test_session_factory, iid) == 1
+    patched = await client.patch(f"{url}/{iid}", json={"title": "v2"}, headers=hdrs)
+    assert patched.status_code == 200
+    assert await _version(test_session_factory, iid) == 2
+    changed = await client.patch(
+        f"{url}/{iid}/status", json={"incident_status": "resolved"}, headers=hdrs
+    )
+    assert changed.status_code == 200
+    assert await _version(test_session_factory, iid) == 3
+
+
+async def test_unchanged_text_advances_source_version_and_clears_staleness(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
     iid = await _make_incident(test_session_factory, await _org_id(client))
     assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.WRITTEN
-    first = await _get_row(test_session_factory, iid)
-    assert first is not None
+    async with test_session_factory() as s:
+        await s.execute(
+            update(Incident).where(Incident.id == iid).values(severity=IncidentSeverity.SEV1)
+        )
+        await s.commit()
+    async with test_session_factory() as s:
+        assert iid in await find_stale_incident_ids(s, settings, 1000)
     assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.UNCHANGED
-    second = await _get_row(test_session_factory, iid)
-    assert second is not None
-    assert second.source_updated_at == first.source_updated_at
-    assert second.content_hash == first.content_hash
+    row = await _get_row(test_session_factory, iid)
+    assert row is not None
+    assert row.source_version == await _version(test_session_factory, iid) == 2
+    async with test_session_factory() as s:
+        assert iid not in await find_stale_incident_ids(s, settings, 1000)
+
+
+async def test_aba_unchanged_cannot_mark_mismatched_row_current(
+    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    settings = EmbeddingSettings()
+    org = await _org_id(client)
+    iid = await _make_incident(test_session_factory, org, "text A")
+    await index_incident(test_session_factory, settings, iid)  # row: A at v1
+    async with test_session_factory() as s:
+        await s.execute(update(Incident).where(Incident.id == iid).values(title="text B"))
+        await s.commit()  # v2
+    # A stale-looking writer leaves B's hash in the row at version 2.
+    await indexing._write_embedding(
+        test_session_factory,
+        settings,
+        similarity_runtime,
+        incident_id=iid,
+        org_id=org,
+        text="text B",
+        source_version=2,
+    )
+    async with test_session_factory() as s:
+        await s.execute(update(Incident).where(Incident.id == iid).values(title="text A"))
+        await s.commit()  # v3, text back to A
+    # Compute-and-compare happened against B's row; simulate the UNCHANGED UPDATE
+    # for text A: it must not advance a row that holds B's hash.
+    async with test_session_factory() as s:
+        result = await s.execute(
+            update(IncidentEmbedding)
+            .where(
+                IncidentEmbedding.incident_id == iid,
+                IncidentEmbedding.content_hash == content_hash(settings.embed_model, "text A"),
+                IncidentEmbedding.model == settings.embed_model,
+                IncidentEmbedding.source_version < 3,
+            )
+            .values(source_version=3)
+        )
+        await s.commit()
+    assert result.rowcount == 0  # type: ignore[attr-defined]
+    row = await _get_row(test_session_factory, iid)
+    assert row is not None
+    assert row.source_version == 2
+    async with test_session_factory() as s:
+        assert iid in await find_stale_incident_ids(s, settings, 1000)
+    # The real path heals it: hash differs, so it is rewritten.
+    assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.WRITTEN
 
 
 async def test_index_changed_title_rewrites_hash(
@@ -317,10 +400,7 @@ async def test_stale_read_cannot_overwrite_newer_embedding(
     settings = EmbeddingSettings()
     org = await _org_id(client)
     iid = await _make_incident(test_session_factory, org, "version A title")
-    async with test_session_factory() as s:
-        version_a = (
-            await s.execute(select(Incident.updated_at).where(Incident.id == iid))
-        ).scalar_one()
+    version_a = await _version(test_session_factory, iid)
     await index_incident(test_session_factory, settings, iid)
     async with test_session_factory() as s:
         await s.execute(update(Incident).where(Incident.id == iid).values(title="version B title"))
@@ -335,7 +415,7 @@ async def test_stale_read_cannot_overwrite_newer_embedding(
         incident_id=iid,
         org_id=org,
         text=embedding_text("version A title", None),
-        source_updated_at=version_a,
+        source_version=version_a,
     )
     assert late is IndexOutcome.UNCHANGED
     row = await _get_row(test_session_factory, iid)

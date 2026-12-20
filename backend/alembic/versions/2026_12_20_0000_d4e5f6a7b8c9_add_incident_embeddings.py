@@ -24,6 +24,10 @@ def upgrade() -> None:
 
     op.add_column(
         "incidents",
+        sa.Column("version", sa.Integer(), server_default=sa.text("1"), nullable=False),
+    )
+    op.add_column(
+        "incidents",
         sa.Column(
             "search_tsv",
             postgresql.TSVECTOR(),
@@ -49,7 +53,7 @@ def upgrade() -> None:
         sa.Column("embedding", Vector(1024), nullable=False),
         sa.Column("model", sa.String(length=200), nullable=False),
         sa.Column("content_hash", sa.String(length=64), nullable=False),
-        sa.Column("source_updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("source_version", sa.Integer(), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -86,3 +90,4 @@ def downgrade() -> None:
     op.drop_table("incident_embeddings")
     op.drop_index("ix_incidents_search_tsv", table_name="incidents", postgresql_using="gin")
     op.drop_column("incidents", "search_tsv")
+    op.drop_column("incidents", "version")

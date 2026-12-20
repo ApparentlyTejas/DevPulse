@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import EmbeddingSettings
@@ -51,7 +52,7 @@ async def _write_embedding(
     incident_id: UUID,
     org_id: UUID,
     text: str,
-    source_updated_at: datetime,
+    source_version: int,
 ) -> IndexOutcome:
     """Embed `text` and upsert it, unless a newer version is already stored."""
     new_hash = content_hash(settings.embed_model, text)
@@ -61,19 +62,20 @@ async def _write_embedding(
         "model": settings.embed_model,
         "content_hash": new_hash,
         "org_id": org_id,
-        "source_updated_at": source_updated_at,
+        "source_version": source_version,
     }
     insert_stmt = insert(IncidentEmbedding).values(incident_id=incident_id, **values)
     stmt = insert_stmt.on_conflict_do_update(
         index_elements=["incident_id"],
         set_={**values, "updated_at": func.now()},
-        where=IncidentEmbedding.source_updated_at <= insert_stmt.excluded.source_updated_at,
+        where=IncidentEmbedding.source_version <= insert_stmt.excluded.source_version,
     )
     async with session_factory() as session:
         result = await session.execute(stmt)
         await session.commit()
     # 0 rows: a newer version already won, so there is nothing left to write.
-    return IndexOutcome.WRITTEN if result.rowcount else IndexOutcome.UNCHANGED  # type: ignore[attr-defined]
+    rows = cast("CursorResult[Any]", result).rowcount
+    return IndexOutcome.WRITTEN if rows else IndexOutcome.UNCHANGED
 
 
 async def _index(
@@ -91,13 +93,13 @@ async def _index(
         row = (
             await session.execute(
                 select(
-                    Incident.org_id, Incident.title, Incident.description, Incident.updated_at
+                    Incident.org_id, Incident.title, Incident.description, Incident.version
                 ).where(Incident.id == incident_id)
             )
         ).one_or_none()
         if row is None:
             return IndexOutcome.MISSING_INCIDENT
-        org_id, title, description, source_updated_at = row
+        org_id, title, description, source_version = row
         stored = (
             await session.execute(
                 select(IncidentEmbedding.content_hash, IncidentEmbedding.model).where(
@@ -120,9 +122,11 @@ async def _index(
                 update(IncidentEmbedding)
                 .where(
                     IncidentEmbedding.incident_id == incident_id,
-                    IncidentEmbedding.source_updated_at < source_updated_at,
+                    IncidentEmbedding.content_hash == new_hash,
+                    IncidentEmbedding.model == settings.embed_model,
+                    IncidentEmbedding.source_version < source_version,
                 )
-                .values(source_updated_at=source_updated_at)
+                .values(source_version=source_version)
             )
             await session.commit()
         return IndexOutcome.UNCHANGED
@@ -134,7 +138,7 @@ async def _index(
         incident_id=incident_id,
         org_id=org_id,
         text=text,
-        source_updated_at=source_updated_at,
+        source_version=source_version,
     )
 
 
@@ -177,7 +181,7 @@ async def find_stale_incident_ids(
         .where(
             or_(
                 IncidentEmbedding.incident_id.is_(None),
-                IncidentEmbedding.source_updated_at < Incident.updated_at,
+                IncidentEmbedding.source_version < Incident.version,
                 IncidentEmbedding.model != settings.embed_model,
             )
         )
