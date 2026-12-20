@@ -80,6 +80,10 @@ services:
       # inside the Compose network regardless of what's in .env.
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      EMBEDDINGS_ENABLED: "true"
+      EMBEDDINGS_CACHE_DIR: /models
+    volumes:
+      - model-cache:/models
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -91,18 +95,40 @@ services:
       - devpulse
 
   # ---------------------------------------------------------------------------
-  # Background worker (APScheduler + arq). Disabled until Phase 1, step 11+.
-  # Declared here so the topology is visible from day one.
+  # Background worker (arq): indexes incident embeddings and runs the
+  # reconciler. Shares the model cache volume with the API.
+  # First start: populate the cache with
+  #   docker compose run --rm api devpulse-download-models
   # ---------------------------------------------------------------------------
-  # worker:
-  #   build: { context: ./backend, dockerfile: Dockerfile }
-  #   image: devpulse-backend:local
-  #   command: ["python", "-m", "app.workers.scheduler"]
-  #   env_file: [.env]
-  #   depends_on:
-  #     postgres: { condition: service_healthy }
-  #     redis:    { condition: service_healthy }
-  #   networks: [devpulse]
+  worker:
+    image: devpulse-backend:local
+    container_name: devpulse-worker
+    restart: unless-stopped
+    command: ["arq", "app.workers.settings.WorkerSettings"]
+    # The image healthcheck probes the API port, which the worker does not serve,
+    # so use arq's own check (it reads a Redis key the worker refreshes every 60s).
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.workers.settings.WorkerSettings"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      EMBEDDINGS_ENABLED: "true"
+      EMBEDDINGS_CACHE_DIR: /models
+    volumes:
+      - model-cache:/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - devpulse
 
   # ---------------------------------------------------------------------------
   # MCP server. Wired up in Phase 2, step 17.
@@ -123,6 +149,8 @@ volumes:
     name: devpulse_postgres_data
   redis-data:
     name: devpulse_redis_data
+  model-cache:
+    name: devpulse_model_cache
 
 # -----------------------------------------------------------------------------
 # Single user-defined network. Services find each other by service name.

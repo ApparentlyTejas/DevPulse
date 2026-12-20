@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,46 @@ def verify_model_files(
 def load_manifest() -> dict[str, dict[str, str]]:
     data: dict[str, dict[str, str]] = json.loads(_MANIFEST_PATH.read_text())
     return data
+
+
+def write_manifest(manifest: dict[str, dict[str, str]]) -> None:
+    _MANIFEST_PATH.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def download_embedder_files(model_name: str, cache_dir: str) -> None:
+    """Fetch the embedder's files into `cache_dir` without creating an ONNX session."""
+    from fastembed import TextEmbedding
+
+    TextEmbedding(model_name=model_name, cache_dir=cache_dir, lazy_load=True)
+
+
+def download_reranker_files(model_name: str, cache_dir: str) -> None:
+    """Fetch the reranker's files into `cache_dir` without creating an ONNX session."""
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    TextCrossEncoder(model_name=model_name, cache_dir=cache_dir, lazy_load=True)
+
+
+def ensure_verified(
+    cache_dir: str,
+    model_name: str,
+    manifest: dict[str, dict[str, str]],
+    download: Callable[[str, str], None],
+) -> None:
+    """Verify a model's files, downloading them first when absent or incomplete.
+
+    Raises `ModelVerificationError` if the files still do not match the manifest
+    afterwards. Nothing here creates an ONNX session, so unverified files are never loaded.
+    """
+    if not manifest.get(model_name):
+        raise ModelVerificationError(f"{model_name} is not in the model manifest")
+    try:
+        verify_model_files(cache_dir, model_name, manifest)
+        return
+    except ModelVerificationError:
+        pass
+    download(model_name, cache_dir)
+    verify_model_files(cache_dir, model_name, manifest)
 
 
 class FastembedEmbedder:

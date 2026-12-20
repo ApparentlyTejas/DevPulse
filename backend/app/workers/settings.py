@@ -85,6 +85,8 @@ class WorkerSettings:
     functions = [index_incident_job]  # noqa: RUF012
     cron_jobs = [cron(reconcile_job, minute=set(range(0, 60, 10)), unique=True)]  # noqa: RUF012
     max_tries = MAX_TRIES
+    # `arq --check` (compose healthcheck) reads this key; refresh well inside its TTL.
+    health_check_interval = 60
     redis_settings = _redis_settings()
     on_startup = startup
     on_shutdown = shutdown

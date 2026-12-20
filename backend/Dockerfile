@@ -82,6 +82,9 @@ COPY --chown=app:app app ./app
 COPY --chown=app:app alembic.in[i] ./
 COPY --chown=app:app alembi[c] ./alembic
 
+# Model cache mount point, writable by the non-root user.
+RUN mkdir -p /models && chown app:app /models
+
 USER app
 
 EXPOSE 8000
