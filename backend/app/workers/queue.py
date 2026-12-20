@@ -1,0 +1,57 @@
+"""Job queue seam between the API and the arq worker.
+
+The API only depends on `JobQueue`. In production it is backed by an arq pool
+on `app.state.arq_pool`; without one (feature off, Redis unavailable at boot)
+enqueueing is a no-op. Tests install an inline queue.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Protocol
+from uuid import UUID
+
+from arq.connections import ArqRedis
+from fastapi import Depends, Request
+
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+INDEX_JOB_NAME = "index_incident_job"
+
+
+class JobQueue(Protocol):
+    async def enqueue_index(self, incident_id: UUID) -> None: ...
+
+
+class ArqJobQueue:
+    def __init__(self, pool: ArqRedis) -> None:
+        self._pool = pool
+
+    async def enqueue_index(self, incident_id: UUID) -> None:
+        await self._pool.enqueue_job(INDEX_JOB_NAME, str(incident_id))
+
+
+class NullJobQueue:
+    async def enqueue_index(self, incident_id: UUID) -> None:
+        return None
+
+
+def get_job_queue(request: Request) -> JobQueue:
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        return NullJobQueue()
+    return ArqJobQueue(pool)
+
+
+JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
+
+
+async def enqueue_index_safely(queue: JobQueue, incident_id: UUID) -> None:
+    """Enqueue an index job. Indexing must never fail the request, so errors are logged."""
+    try:
+        await queue.enqueue_index(incident_id)
+    except Exception as exc:
+        logger.warning(
+            "similarity.enqueue_failed", incident_id=str(incident_id), error=type(exc).__name__
+        )

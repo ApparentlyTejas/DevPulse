@@ -5,7 +5,12 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import EmbeddingSettings
+from app.modules.similarity.indexing import index_incident
 from app.modules.similarity.models import EMBEDDING_DIM
 from app.modules.similarity.runtime import SimilarityRuntime
 
@@ -53,3 +58,14 @@ async def make_ready_runtime(*, with_reranker: bool = True) -> SimilarityRuntime
     runtime.start_loading()
     assert await runtime.wait_ready(10.0)
     return runtime
+
+
+class InlineJobQueue:
+    """Runs the index job in the request's own task, so tests see the row right away."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+        self._settings = EmbeddingSettings(enabled=True)
+
+    async def enqueue_index(self, incident_id: UUID) -> None:
+        await index_incident(self._session_factory, self._settings, incident_id)

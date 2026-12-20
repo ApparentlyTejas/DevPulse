@@ -1,0 +1,230 @@
+"""Enqueueing from the API and running index jobs on arq."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from arq import Retry, create_pool
+from arq.connections import RedisSettings
+from arq.worker import Worker
+from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.main import create_app
+from app.modules.similarity.indexing import IndexOutcome
+from app.modules.similarity.models import IncidentEmbedding
+from app.modules.similarity.runtime import SimilarityRuntime, set_runtime
+from app.workers.queue import (
+    ArqJobQueue,
+    NullJobQueue,
+    enqueue_index_safely,
+    get_job_queue,
+)
+from app.workers.settings import WorkerSettings, index_incident_job, reconcile_job
+
+pytestmark = pytest.mark.integration
+
+Factory = async_sessionmaker[AsyncSession]
+AUTH = "/api/v1/auth"
+ORGS = "/api/v1/organizations"
+
+
+async def _org(client: AsyncClient) -> tuple[str, dict[str, str]]:
+    email = f"{uuid4().hex[:10]}@example.com"
+    reg = await client.post(AUTH + "/register", json={"email": email, "password": "password99"})
+    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    org = await client.post(
+        ORGS, json={"name": "Org", "slug": f"org-{uuid4().hex[:10]}"}, headers=hdrs
+    )
+    return org.json()["id"], hdrs
+
+
+async def _embedding_count(factory: Factory) -> int:
+    async with factory() as s:
+        return int(
+            (await s.execute(select(func.count()).select_from(IncidentEmbedding))).scalar_one()
+        )
+
+
+async def _hash(factory: Factory, incident_id: str) -> str | None:
+    async with factory() as s:
+        return (
+            await s.execute(
+                select(IncidentEmbedding.content_hash).where(
+                    IncidentEmbedding.incident_id == UUID(incident_id)
+                )
+            )
+        ).scalar_one_or_none()
+
+
+async def test_create_incident_indexes_via_queue(
+    client: AsyncClient, similarity_runtime: SimilarityRuntime, test_session_factory: Factory
+) -> None:
+    org_id, hdrs = await _org(client)
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents",
+        json={"title": "Checkout 502 errors", "severity": "sev2"},
+        headers=hdrs,
+    )
+    assert resp.status_code == 201
+    assert await _hash(test_session_factory, resp.json()["id"]) is not None
+
+
+async def test_edit_title_reindexes(
+    client: AsyncClient, similarity_runtime: SimilarityRuntime, test_session_factory: Factory
+) -> None:
+    org_id, hdrs = await _org(client)
+    url = f"{ORGS}/{org_id}/incidents"
+    created = (
+        await client.post(
+            url, json={"title": "Checkout 502 errors", "severity": "sev2"}, headers=hdrs
+        )
+    ).json()
+    before = await _hash(test_session_factory, created["id"])
+    resp = await client.patch(
+        f"{url}/{created['id']}", json={"title": "Login timeouts everywhere"}, headers=hdrs
+    )
+    assert resp.status_code == 200
+    after = await _hash(test_session_factory, created["id"])
+    assert before is not None and after is not None and before != after
+
+
+class _ExplodingQueue:
+    async def enqueue_index(self, incident_id: UUID) -> None:
+        raise ConnectionError("redis is down")
+
+
+async def test_enqueue_failure_does_not_fail_create(client: AsyncClient) -> None:
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: _ExplodingQueue()  # type: ignore[attr-defined]
+    org_id, hdrs = await _org(client)
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents", json={"title": "Disk full", "severity": "sev3"}, headers=hdrs
+    )
+    assert resp.status_code == 201
+
+
+async def test_enqueue_index_safely_swallows_errors() -> None:
+    await enqueue_index_safely(_ExplodingQueue(), uuid4())
+
+
+async def test_feature_disabled_creates_no_rows(
+    client: AsyncClient, test_session_factory: Factory
+) -> None:
+    org_id, hdrs = await _org(client)
+    before = await _embedding_count(test_session_factory)
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents", json={"title": "Disk full", "severity": "sev3"}, headers=hdrs
+    )
+    assert resp.status_code == 201
+    assert await _embedding_count(test_session_factory) == before
+
+
+async def test_job_queue_defaults_to_null_without_pool() -> None:
+    app = create_app()
+
+    class _Req:
+        pass
+
+    req = _Req()
+    req.app = app  # type: ignore[attr-defined]
+    assert isinstance(get_job_queue(req), NullJobQueue)  # type: ignore[arg-type]
+    app.state.arq_pool = object()
+    assert isinstance(get_job_queue(req), ArqJobQueue)  # type: ignore[arg-type]
+
+
+async def test_index_job_retries_when_not_ready(test_session_factory: Factory) -> None:
+    from app.modules.similarity.runtime import SimilarityRuntime as Rt
+
+    loading = Rt(lambda: (_ for _ in ()).throw(RuntimeError("never loads")))  # not started: LOADING
+    set_runtime(loading)
+    try:
+        with pytest.raises(Retry) as info:
+            await index_incident_job({"session_factory": test_session_factory}, str(uuid4()))
+    finally:
+        set_runtime(None)
+    assert info.value.defer_score == 30_000
+
+
+async def test_index_job_raises_on_error_outcome(
+    test_session_factory: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*_a: Any, **_k: Any) -> IndexOutcome:
+        return IndexOutcome.ERROR
+
+    monkeypatch.setattr("app.workers.settings.index_incident", boom)
+    ctx: dict[str, Any] = {"session_factory": test_session_factory, "job_try": 1}
+    with pytest.raises(Retry):
+        await index_incident_job(ctx, str(uuid4()))
+    ctx["job_try"] = WorkerSettings.max_tries
+    with pytest.raises(RuntimeError, match="index_incident failed"):
+        await index_incident_job(ctx, str(uuid4()))
+
+
+async def test_index_job_returns_outcome_value(
+    test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    result = await index_incident_job({"session_factory": test_session_factory}, str(uuid4()))
+    assert result == IndexOutcome.MISSING_INCIDENT.value
+
+
+async def test_reconcile_job_reports_counts(
+    test_session_factory: Factory, similarity_runtime: SimilarityRuntime, client: AsyncClient
+) -> None:
+    org_id, hdrs = await _org(client)
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents",
+        json={"title": "Cache stampede", "severity": "sev2"},
+        headers=hdrs,
+    )
+    assert resp.status_code == 201
+    out = await reconcile_job({"session_factory": test_session_factory})
+    assert set(out) == {"found", "written"}
+
+
+def test_worker_settings_shape() -> None:
+    assert WorkerSettings.max_tries == 5
+    assert [f.__name__ for f in WorkerSettings.functions] == ["index_incident_job"]
+    (cron_job,) = WorkerSettings.cron_jobs
+    assert cron_job.unique is True
+    assert cron_job.minute == set(range(0, 60, 10))
+
+
+async def test_real_arq_worker_indexes_enqueued_incident(
+    redis_url: str,
+    client: AsyncClient,
+    test_session_factory: Factory,
+    similarity_runtime: SimilarityRuntime,
+) -> None:
+    # Create the incident with a queue that does nothing, so only the worker indexes it.
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: NullJobQueue()  # type: ignore[attr-defined]
+    org_id, hdrs = await _org(client)
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents",
+        json={"title": "Queue backlog", "severity": "sev2"},
+        headers=hdrs,
+    )
+    incident_id = resp.json()["id"]
+    assert await _hash(test_session_factory, incident_id) is None
+
+    settings = RedisSettings.from_dsn(redis_url)
+    pool = await create_pool(settings)
+    try:
+        await ArqJobQueue(pool).enqueue_index(UUID(incident_id))
+        worker = Worker(
+            functions=[index_incident_job],
+            redis_settings=settings,
+            burst=True,
+            max_tries=5,
+            ctx={"session_factory": test_session_factory},
+            handle_signals=False,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+    finally:
+        await pool.aclose()
+    assert await _hash(test_session_factory, incident_id) is not None

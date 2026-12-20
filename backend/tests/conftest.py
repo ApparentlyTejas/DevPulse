@@ -36,7 +36,8 @@ from app.db.redis import get_redis
 from app.db.session import get_db_session
 from app.main import create_app
 from app.modules.similarity.runtime import SimilarityRuntime, set_runtime
-from tests.similarity_fakes import make_ready_runtime
+from app.workers.queue import get_job_queue
+from tests.similarity_fakes import InlineJobQueue, make_ready_runtime
 
 # ---------------------------------------------------------------------------
 # Session-scoped containers (spin up once per test run)
@@ -160,6 +161,7 @@ async def client(
     app = create_app()
     app.dependency_overrides[get_db_session] = _db_override
     app.dependency_overrides[get_redis] = lambda: redis_client
+    app.dependency_overrides[get_job_queue] = lambda: InlineJobQueue(factory)
 
     async with AsyncClient(
         transport=ASGITransport(app=app),

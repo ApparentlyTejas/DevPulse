@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
+from arq import create_pool
+from arq.connections import RedisSettings
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -69,10 +71,28 @@ def _build_lifespan(
         redis_client = create_redis(settings)
         app.state.redis = redis_client
 
+        # --- arq pool (only when similarity indexing is on) ---
+        arq_pool = None
+        if settings.embeddings.enabled:
+            try:
+                arq_pool = await create_pool(
+                    RedisSettings(
+                        host=settings.redis.host,
+                        port=settings.redis.port,
+                        database=settings.redis.db,
+                    )
+                )
+                app.state.arq_pool = arq_pool
+            except Exception as exc:
+                # Indexing is best effort: the reconciler heals anything missed.
+                logger.warning("arq.pool_unavailable", error=type(exc).__name__)
+
         try:
             yield
         finally:
             logger.info("app.shutdown")
+            if arq_pool is not None:
+                await arq_pool.aclose()
             await redis_client.aclose()
             await engine.dispose()
 

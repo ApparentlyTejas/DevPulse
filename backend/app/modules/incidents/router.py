@@ -24,13 +24,18 @@ from app.modules.incidents.service import (
     OrgNotFoundError,
     ServiceNotFoundError,
 )
+from app.workers.queue import JobQueueDep, enqueue_index_safely
 
 router = APIRouter()
 
 
 @router.post("", response_model=IncidentOut, status_code=status.HTTP_201_CREATED)
 async def create_incident(
-    org_id: UUID, req: CreateIncidentRequest, db: DbSession, current_user: CurrentUser
+    org_id: UUID,
+    req: CreateIncidentRequest,
+    db: DbSession,
+    current_user: CurrentUser,
+    queue: JobQueueDep,
 ) -> IncidentOut:
     try:
         incident = await incidents_service.create_incident(
@@ -50,6 +55,7 @@ async def create_incident(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Service not found"
         ) from exc
+    await enqueue_index_safely(queue, incident.id)
     return IncidentOut.model_validate(incident)
 
 
@@ -108,6 +114,7 @@ async def update_incident(
     req: UpdateIncidentRequest,
     db: DbSession,
     current_user: CurrentUser,
+    queue: JobQueueDep,
 ) -> IncidentOut:
     try:
         incident = await incidents_service.update_incident(
@@ -127,6 +134,7 @@ async def update_incident(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found"
         ) from exc
+    await enqueue_index_safely(queue, incident.id)
     return IncidentOut.model_validate(incident)
 
 
