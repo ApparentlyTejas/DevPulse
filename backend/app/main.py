@@ -22,6 +22,7 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
+from app.modules.similarity.runtime import get_runtime
 from app.workers.queue import arq_redis_settings
 
 logger = get_logger(__name__)
@@ -157,11 +158,18 @@ def _register_health_endpoints(app: FastAPI) -> None:
         redis_result = await check_redis(app.state.redis)
 
         overall_ok = db_result["status"] == "ok" and redis_result["status"] == "ok"
+        # Informational only: similarity never changes the status code.
+        runtime = get_runtime()
+        similarity_status = "disabled" if runtime is None else runtime.state.value
         return JSONResponse(
             status_code=status.HTTP_200_OK if overall_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
                 "status": "ready" if overall_ok else "not_ready",
-                "checks": {"db": db_result, "redis": redis_result},
+                "checks": {
+                    "db": db_result,
+                    "redis": redis_result,
+                    "similarity": {"status": similarity_status},
+                },
                 "version": __version__,
             },
         )

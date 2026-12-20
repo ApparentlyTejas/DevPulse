@@ -16,6 +16,7 @@ from app.modules.incidents.router import router as incidents_router
 from app.modules.metrics.router import router as metrics_router
 from app.modules.organizations.router import router as orgs_router
 from app.modules.services.router import router as services_router
+from app.modules.similarity.router import router as similarity_router
 
 api_router = APIRouter()
 
@@ -53,4 +54,11 @@ api_router.include_router(
     ai_router,
     prefix="/organizations/{org_id}/incidents/{incident_id}",
     tags=["ai"],
+)
+
+# Similar-incident search runs against a specific incident.
+api_router.include_router(
+    similarity_router,
+    prefix="/organizations/{org_id}/incidents/{incident_id}",
+    tags=["similarity"],
 )

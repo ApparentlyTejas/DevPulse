@@ -1,0 +1,67 @@
+"""Similar-incident HTTP endpoint, nested under incidents."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.core.config import get_settings
+from app.core.rate_limit import rate_limit_by_org
+from app.db.session import DbSession
+from app.modules.auth.deps import CurrentUser
+from app.modules.incidents.service import IncidentNotFoundError, OrgNotFoundError
+from app.modules.similarity import retrieval
+from app.modules.similarity.runtime import SimilarityNotReadyError
+from app.modules.similarity.schemas import SimilarIncidentOut
+
+router = APIRouter()
+
+_settings = get_settings()
+_similar_rate_limit = Depends(
+    rate_limit_by_org(
+        scope="similar",
+        limit=_settings.embeddings.similar_rate_limit_per_minute,
+        window_seconds=60,
+    )
+)
+
+
+@router.get(
+    "/similar",
+    response_model=list[SimilarIncidentOut],
+    dependencies=[_similar_rate_limit],
+)
+async def list_similar_incidents(
+    org_id: UUID, incident_id: UUID, db: DbSession, current_user: CurrentUser
+) -> list[SimilarIncidentOut]:
+    try:
+        matches = await retrieval.find_similar(
+            db, get_settings().embeddings, org_id, incident_id, current_user.id
+        )
+    except OrgNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found"
+        ) from exc
+    except IncidentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found"
+        ) from exc
+    except SimilarityNotReadyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Similar incidents are still warming up.",
+            headers={"Retry-After": "30"},
+        ) from exc
+    return [
+        SimilarIncidentOut(
+            id=m.incident.id,
+            title=m.incident.title,
+            severity=m.incident.severity,
+            incident_status=m.incident.incident_status,
+            created_at=m.incident.created_at,
+            resolved_at=m.incident.resolved_at,
+            score=m.score,
+        )
+        for m in matches
+    ]
