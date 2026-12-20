@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { IncidentFactsRail } from "../components/IncidentFactsRail";
 import { PostmortemPanel } from "../components/PostmortemPanel";
+import { SimilarIncidentsPanel } from "../components/SimilarIncidentsPanel";
 import { TriageHistory } from "../components/TriageHistory";
 import { ApiError } from "../lib/api/client";
 import { getIncident, updateIncidentStatus, type IncidentStatus } from "../lib/api/incidents";
@@ -101,6 +102,8 @@ export function IncidentDetailPage() {
           <TriageHistory orgId={selectedOrgId} incidentId={incidentId} />
 
           <PostmortemPanel orgId={selectedOrgId} incidentId={incidentId} />
+
+          <SimilarIncidentsPanel orgId={selectedOrgId} incidentId={incidentId} />
         </div>
 
         <IncidentFactsRail
