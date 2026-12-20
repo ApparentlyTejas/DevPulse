@@ -15,6 +15,7 @@ from app.db.engine import create_engine
 from app.db.session import build_sessionmaker
 from app.modules.similarity.indexing import IndexOutcome, index_incident, reconcile
 from app.modules.similarity.runtime import build_fastembed_runtime, get_runtime, set_runtime
+from app.workers.queue import arq_redis_settings
 
 logger = get_logger(__name__)
 
@@ -77,8 +78,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 def _redis_settings() -> RedisSettings:
-    redis = get_settings().redis
-    return RedisSettings(host=redis.host, port=redis.port, database=redis.db)
+    return arq_redis_settings(get_settings(), conn_retries=RedisSettings().conn_retries)
 
 
 class WorkerSettings:

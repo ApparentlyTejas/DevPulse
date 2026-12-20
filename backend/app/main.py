@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from arq import create_pool
-from arq.connections import RedisSettings
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -23,6 +22,7 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
+from app.workers.queue import arq_redis_settings
 
 logger = get_logger(__name__)
 
@@ -75,13 +75,7 @@ def _build_lifespan(
         arq_pool = None
         if settings.embeddings.enabled:
             try:
-                arq_pool = await create_pool(
-                    RedisSettings(
-                        host=settings.redis.host,
-                        port=settings.redis.port,
-                        database=settings.redis.db,
-                    )
-                )
+                arq_pool = await create_pool(arq_redis_settings(settings, conn_retries=0))
                 app.state.arq_pool = arq_pool
             except Exception as exc:
                 # Indexing is best effort: the reconciler heals anything missed.

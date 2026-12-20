@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -106,6 +108,31 @@ async def test_enqueue_failure_does_not_fail_create(client: AsyncClient) -> None
     assert resp.status_code == 201
 
 
+class _StalledQueue:
+    async def enqueue_index(self, incident_id: UUID) -> None:
+        await asyncio.sleep(30)
+
+
+async def test_enqueue_timeout_does_not_block_create(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr("app.workers.queue.ENQUEUE_TIMEOUT_SECONDS", 0.1)
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: _StalledQueue()  # type: ignore[attr-defined]
+    org_id, hdrs = await _org(client)
+    start = time.perf_counter()
+    resp = await client.post(
+        f"{ORGS}/{org_id}/incidents",
+        json={"title": "Disk full", "severity": "sev3"},
+        headers=hdrs,
+    )
+    assert resp.status_code == 201
+    assert time.perf_counter() - start < 5
+    assert any(
+        "similarity.enqueue_failed" in r.getMessage() and "TimeoutError" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 async def test_enqueue_index_safely_swallows_errors() -> None:
     await enqueue_index_safely(_ExplodingQueue(), uuid4())
 
@@ -136,9 +163,9 @@ async def test_job_queue_defaults_to_null_without_pool() -> None:
 
 
 async def test_index_job_retries_when_not_ready(test_session_factory: Factory) -> None:
-    from app.modules.similarity.runtime import SimilarityRuntime as Rt
-
-    loading = Rt(lambda: (_ for _ in ()).throw(RuntimeError("never loads")))  # not started: LOADING
+    loading = SimilarityRuntime(
+        lambda: (_ for _ in ()).throw(RuntimeError("never loads"))
+    )  # not started: LOADING
     set_runtime(loading)
     try:
         with pytest.raises(Retry) as info:

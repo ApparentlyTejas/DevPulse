@@ -7,17 +7,31 @@ enqueueing is a no-op. Tests install an inline queue.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Protocol
 from uuid import UUID
 
-from arq.connections import ArqRedis
+from arq.connections import ArqRedis, RedisSettings
 from fastapi import Depends, Request
 
+from app.core.config import Settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 INDEX_JOB_NAME = "index_incident_job"
+# arq's pool only bounds the connect; a stalled Redis would hang enqueue forever.
+ENQUEUE_TIMEOUT_SECONDS = 2.0
+
+
+def arq_redis_settings(settings: Settings, *, conn_retries: int) -> RedisSettings:
+    """One place that turns app settings into arq Redis settings (API pool and worker)."""
+    return RedisSettings(
+        host=settings.redis.host,
+        port=settings.redis.port,
+        database=settings.redis.db,
+        conn_retries=conn_retries,
+    )
 
 
 class JobQueue(Protocol):
@@ -50,7 +64,7 @@ JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 async def enqueue_index_safely(queue: JobQueue, incident_id: UUID) -> None:
     """Enqueue an index job. Indexing must never fail the request, so errors are logged."""
     try:
-        await queue.enqueue_index(incident_id)
+        await asyncio.wait_for(queue.enqueue_index(incident_id), timeout=ENQUEUE_TIMEOUT_SECONDS)
     except Exception as exc:
         logger.warning(
             "similarity.enqueue_failed", incident_id=str(incident_id), error=type(exc).__name__
