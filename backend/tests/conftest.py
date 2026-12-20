@@ -35,6 +35,8 @@ from alembic.config import Config
 from app.db.redis import get_redis
 from app.db.session import get_db_session
 from app.main import create_app
+from app.modules.similarity.runtime import SimilarityRuntime, set_runtime
+from tests.similarity_fakes import make_ready_runtime
 
 # ---------------------------------------------------------------------------
 # Session-scoped containers (spin up once per test run)
@@ -158,3 +160,15 @@ async def client(
         base_url="http://test",
     ) as ac:
         yield ac
+
+
+@pytest_asyncio.fixture
+async def similarity_runtime() -> AsyncIterator[SimilarityRuntime]:
+    """Install a ready runtime backed by deterministic fakes, then disable it."""
+    runtime = await make_ready_runtime()
+    set_runtime(runtime)
+    try:
+        yield runtime
+    finally:
+        set_runtime(None)
+        runtime.shutdown()
