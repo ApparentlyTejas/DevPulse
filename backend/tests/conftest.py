@@ -129,17 +129,23 @@ async def redis_client(redis_url: str) -> AsyncIterator[aioredis.Redis]:
 # ---------------------------------------------------------------------------
 
 
-@pytest_asyncio.fixture
-async def client(
-    db_engine: AsyncEngine, redis_client: aioredis.Redis
-) -> AsyncIterator[AsyncClient]:
-    """HTTP client backed by the test database and the test Redis."""
-    factory = async_sessionmaker(
+@pytest.fixture
+def test_session_factory(db_engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    """Session factory bound to the test database (same settings the client uses)."""
+    return async_sessionmaker(
         db_engine,
         expire_on_commit=False,
         autoflush=False,
         class_=AsyncSession,
     )
+
+
+@pytest_asyncio.fixture
+async def client(
+    test_session_factory: async_sessionmaker[AsyncSession], redis_client: aioredis.Redis
+) -> AsyncIterator[AsyncClient]:
+    """HTTP client backed by the test database and the test Redis."""
+    factory = test_session_factory
 
     async def _db_override() -> AsyncIterator[AsyncSession]:
         async with factory() as session:

@@ -49,6 +49,7 @@ def upgrade() -> None:
         sa.Column("embedding", Vector(1024), nullable=False),
         sa.Column("model", sa.String(length=200), nullable=False),
         sa.Column("content_hash", sa.String(length=64), nullable=False),
+        sa.Column("source_updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

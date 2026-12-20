@@ -1,0 +1,238 @@
+"""Indexing and reconciliation of incident embeddings.
+
+`index_incident` embeds one incident's text and upserts it into
+`incident_embeddings`. It uses its own short sessions (no transaction is held
+open while the model runs), never raises, and is safe to run concurrently for
+the same incident. `reconcile` finds stale or missing rows and re-indexes them
+in bounded batches, so a lost job heals itself.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from uuid import UUID
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import EmbeddingSettings
+from app.core.logging import get_logger
+from app.modules.incidents.models import Incident
+from app.modules.similarity.models import IncidentEmbedding
+from app.modules.similarity.runtime import (
+    RuntimeState,
+    SimilarityNotReadyError,
+    SimilarityRuntime,
+    get_runtime,
+)
+from app.modules.similarity.text import content_hash, embedding_text
+
+logger = get_logger(__name__)
+
+
+class IndexOutcome(StrEnum):
+    WRITTEN = "written"
+    UNCHANGED = "unchanged"
+    MISSING_INCIDENT = "missing_incident"
+    NOT_READY = "not_ready"
+    DISABLED = "disabled"
+    ERROR = "error"
+
+
+async def _write_embedding(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: EmbeddingSettings,
+    runtime: SimilarityRuntime,
+    *,
+    incident_id: UUID,
+    org_id: UUID,
+    text: str,
+    source_updated_at: datetime,
+) -> IndexOutcome:
+    """Embed `text` and upsert it, unless a newer version is already stored."""
+    new_hash = content_hash(settings.embed_model, text)
+    vectors = await runtime.embed([text])
+    values = {
+        "embedding": vectors[0],
+        "model": settings.embed_model,
+        "content_hash": new_hash,
+        "org_id": org_id,
+        "source_updated_at": source_updated_at,
+    }
+    insert_stmt = insert(IncidentEmbedding).values(incident_id=incident_id, **values)
+    stmt = insert_stmt.on_conflict_do_update(
+        index_elements=["incident_id"],
+        set_={**values, "updated_at": func.now()},
+        where=IncidentEmbedding.source_updated_at <= insert_stmt.excluded.source_updated_at,
+    )
+    async with session_factory() as session:
+        result = await session.execute(stmt)
+        await session.commit()
+    # 0 rows: a newer version already won, so there is nothing left to write.
+    return IndexOutcome.WRITTEN if result.rowcount else IndexOutcome.UNCHANGED  # type: ignore[attr-defined]
+
+
+async def _index(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: EmbeddingSettings,
+    incident_id: UUID,
+    runtime: SimilarityRuntime | None,
+) -> IndexOutcome:
+    if runtime is None:
+        return IndexOutcome.DISABLED
+    if runtime.state is not RuntimeState.READY:
+        return IndexOutcome.NOT_READY
+
+    async with session_factory() as session:
+        row = (
+            await session.execute(
+                select(
+                    Incident.org_id, Incident.title, Incident.description, Incident.updated_at
+                ).where(Incident.id == incident_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return IndexOutcome.MISSING_INCIDENT
+        org_id, title, description, source_updated_at = row
+        stored = (
+            await session.execute(
+                select(IncidentEmbedding.content_hash, IncidentEmbedding.model).where(
+                    IncidentEmbedding.incident_id == incident_id
+                )
+            )
+        ).one_or_none()
+
+    text = embedding_text(title, description)
+    new_hash = content_hash(settings.embed_model, text)
+
+    if (
+        stored is not None
+        and stored.content_hash == new_hash
+        and stored.model == settings.embed_model
+    ):
+        # Same text: just record that this incident version is covered.
+        async with session_factory() as session:
+            await session.execute(
+                update(IncidentEmbedding)
+                .where(
+                    IncidentEmbedding.incident_id == incident_id,
+                    IncidentEmbedding.source_updated_at < source_updated_at,
+                )
+                .values(source_updated_at=source_updated_at)
+            )
+            await session.commit()
+        return IndexOutcome.UNCHANGED
+
+    return await _write_embedding(
+        session_factory,
+        settings,
+        runtime,
+        incident_id=incident_id,
+        org_id=org_id,
+        text=text,
+        source_updated_at=source_updated_at,
+    )
+
+
+async def index_incident(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: EmbeddingSettings,
+    incident_id: UUID,
+    *,
+    runtime: SimilarityRuntime | None = None,
+) -> IndexOutcome:
+    """Embed one incident and upsert its row. Never raises, never waits."""
+    if runtime is None:
+        runtime = get_runtime()
+    start = time.perf_counter()
+    try:
+        outcome = await _index(session_factory, settings, incident_id, runtime)
+    except SimilarityNotReadyError:
+        outcome = IndexOutcome.NOT_READY
+    except Exception as exc:
+        outcome = IndexOutcome.ERROR
+        logger.error(
+            "similarity.index_error", incident_id=str(incident_id), error=type(exc).__name__
+        )
+    logger.info(
+        "similarity.index",
+        incident_id=str(incident_id),
+        outcome=outcome.value,
+        duration_ms=int((time.perf_counter() - start) * 1000),
+    )
+    return outcome
+
+
+async def find_stale_incident_ids(
+    db: AsyncSession, settings: EmbeddingSettings, limit: int
+) -> list[UUID]:
+    """Incidents with no embedding, an older embedding, or one from another model."""
+    stmt = (
+        select(Incident.id)
+        .outerjoin(IncidentEmbedding, IncidentEmbedding.incident_id == Incident.id)
+        .where(
+            or_(
+                IncidentEmbedding.incident_id.is_(None),
+                IncidentEmbedding.source_updated_at < Incident.updated_at,
+                IncidentEmbedding.model != settings.embed_model,
+            )
+        )
+        .order_by(Incident.updated_at.asc())
+        .limit(limit)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    found: int
+    written: int
+
+
+async def reconcile(
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: EmbeddingSettings,
+    *,
+    runtime: SimilarityRuntime | None = None,
+) -> ReconcileResult:
+    """Re-index stale incidents in batches, up to `reconcile_max_per_run`.
+
+    Stops early when the runtime is disabled or not ready, and when a batch
+    holds only incidents already attempted in this run (so an incident that
+    fails every time cannot spin the loop).
+    """
+    if runtime is None:
+        runtime = get_runtime()
+    start = time.perf_counter()
+    attempted: set[UUID] = set()
+    written = 0
+    stop = False
+    while not stop and len(attempted) < settings.reconcile_max_per_run:
+        batch_size = min(
+            settings.reconcile_batch_size, settings.reconcile_max_per_run - len(attempted)
+        )
+        async with session_factory() as session:
+            # Over-fetch by what we already attempted so failures do not mask new work.
+            ids = await find_stale_incident_ids(session, settings, batch_size + len(attempted))
+        fresh = [i for i in ids if i not in attempted][:batch_size]
+        if not fresh:
+            break
+        for incident_id in fresh:
+            attempted.add(incident_id)
+            outcome = await index_incident(session_factory, settings, incident_id, runtime=runtime)
+            if outcome in (IndexOutcome.WRITTEN, IndexOutcome.UNCHANGED):
+                written += 1
+            elif outcome in (IndexOutcome.NOT_READY, IndexOutcome.DISABLED):
+                stop = True
+                break
+    logger.info(
+        "similarity.reconcile",
+        found=len(attempted),
+        written=written,
+        duration_ms=int((time.perf_counter() - start) * 1000),
+    )
+    return ReconcileResult(found=len(attempted), written=written)
