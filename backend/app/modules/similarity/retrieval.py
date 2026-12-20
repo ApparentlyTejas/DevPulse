@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -87,10 +87,13 @@ async def lexical_candidates(db: AsyncSession, org_id: UUID, source_id: UUID, k:
     tsquery syntax. A NULL or empty query matches nothing.
     """
     src = aliased(Incident, name="src")
-    lexeme = func.unnest(func.tsvector_to_array(src.search_tsv)).column_valued("lexeme")
+    lexeme = (
+        func.unnest(func.tsvector_to_array(src.search_tsv)).table_valued("lexeme").lateral("lexeme")
+    )
     joined_lexemes = (
-        select(func.string_agg(func.quote_literal(lexeme), literal(" | ")))
+        select(func.string_agg(func.quote_literal(lexeme.c.lexeme), literal(" | ")))
         .select_from(src)
+        .join(lexeme, true())
         .where(src.id == source_id, src.org_id == org_id)
         .scalar_subquery()
     )
@@ -180,7 +183,12 @@ async def find_similar_for_incident(
         fused = fuse_rrf([dense_ids, lexical_ids], limit=settings.fused_k)
 
     matches: list[SimilarMatch]
-    if mode is RetrievalMode.HYBRID_RERANK and runtime.has_reranker and fused:
+    outcome = "ok"
+    if mode is RetrievalMode.HYBRID_RERANK and not runtime.has_reranker:
+        # Misconfiguration guard: without scores there is no way to drop weak matches.
+        matches = []
+        outcome = "no_reranker"
+    elif mode is RetrievalMode.HYBRID_RERANK and fused:
         candidates = await _load_candidates(db, org_id, fused)
         source_service = await db.scalar(
             select(Service.name).where(Service.id == incident.service_id, Service.org_id == org_id)
@@ -196,7 +204,7 @@ async def find_similar_for_incident(
         )
         matches = [SimilarMatch(c, float(s)) for c, s in scored[: settings.top_k]]
     else:
-        # Non-rerank modes (or a runtime without a reranker): fused order, no threshold.
+        # Non-rerank modes: fused order, no threshold.
         top = await _load_candidates(db, org_id, fused[: settings.top_k])
         matches = [SimilarMatch(c, 1.0) for c, _ in top]
 
@@ -205,6 +213,7 @@ async def find_similar_for_incident(
         org_id=str(org_id),
         incident_id=str(source_id),
         mode=mode.value,
+        outcome=outcome,
         dense_n=len(dense_ids),
         lexical_n=len(lexical_ids),
         fused_n=len(fused),

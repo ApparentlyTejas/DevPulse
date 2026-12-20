@@ -25,6 +25,9 @@ from fastapi import Depends, HTTPException, status
 from redis.asyncio import Redis
 
 from app.db.redis import get_redis
+from app.db.session import DbSession
+from app.modules.auth.deps import CurrentUser
+from app.modules.organizations import service as organizations_service
 
 
 class RateLimitExceededError(Exception):
@@ -49,7 +52,7 @@ async def check_rate_limit(redis: Redis, key: str, *, limit: int, window_seconds
 
 def rate_limit_by_org(
     *, scope: str, limit: int, window_seconds: int
-) -> Callable[[UUID, Redis], Awaitable[None]]:
+) -> Callable[..., Awaitable[None]]:
     """Build a dependency that rate-limits by `org_id` (a path param on the route).
 
     Scoped to the org rather than the user: the cost this guards against
@@ -59,7 +62,20 @@ def rate_limit_by_org(
     way they override the DB session.
     """
 
-    async def dependency(org_id: UUID, redis: Annotated[Redis, Depends(get_redis)]) -> None:
+    async def dependency(
+        org_id: UUID,
+        redis: Annotated[Redis, Depends(get_redis)],
+        db: DbSession,
+        current_user: CurrentUser,
+    ) -> None:
+        # Authenticate and check membership before counting, so outsiders
+        # cannot burn an org's budget.
+        try:
+            await organizations_service.get_org(db, org_id, current_user)
+        except organizations_service.OrgNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found"
+            ) from exc
         key = f"ratelimit:{scope}:{org_id}"
         try:
             await check_rate_limit(redis, key, limit=limit, window_seconds=window_seconds)

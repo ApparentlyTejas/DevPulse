@@ -426,3 +426,21 @@ async def test_triage_rate_limit_is_scoped_per_org(
     hdrs_b = {"Authorization": f"Bearer {token_b}"}
     resp = await client.post(_triage_url(org_b, incident_b), headers=hdrs_b)
     assert resp.status_code == 201
+
+
+async def test_unauthenticated_triage_requests_do_not_consume_ai_budget(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_claude(
+        monkeypatch,
+        _FakeMessage(
+            [_FakeBlock({"summary": "x", "suggested_severity": "sev3", "confidence": 0.5})]
+        ),
+    )
+    token, org_id, incident_id = await _setup(client, "triage-unauth@example.com", "triage-unauth")
+    url = _triage_url(org_id, incident_id)
+    limit = get_settings().ai.rate_limit_per_minute
+    for _ in range(limit + 1):
+        assert (await client.post(url)).status_code in (401, 403)
+    resp = await client.post(url, headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 201

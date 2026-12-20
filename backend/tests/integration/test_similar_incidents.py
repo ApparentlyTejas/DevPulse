@@ -27,6 +27,7 @@ from app.modules.similarity.runtime import (
     SimilarityRuntime,
     set_runtime,
 )
+from tests.similarity_fakes import make_ready_runtime
 
 pytestmark = pytest.mark.integration
 
@@ -283,7 +284,7 @@ async def test_search_log_event_has_timings_and_no_text(
     similarity_runtime: SimilarityRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The app caches its logger on first use; swap in a fresh one so capture_logs sees it.
+    # The app caches its logger on first use, so capture_logs would miss it; patch in a fresh one.
     monkeypatch.setattr(retrieval, "logger", structlog.get_logger("test"))
     org, h = await _org(client)
     src = await _incident(client, org, h, "Secretive checkout meltdown")
@@ -343,3 +344,48 @@ async def test_readyz_similarity_disabled_by_default() -> None:
 def test_not_ready_error_is_importable() -> None:
     assert issubclass(SimilarityNotReadyError, RuntimeError)
     assert retrieval.RetrievalMode.HYBRID_RERANK.value == "hybrid_rerank"
+
+
+async def test_hybrid_rerank_without_reranker_returns_empty(
+    client: AsyncClient, test_session_factory: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = await make_ready_runtime(with_reranker=False)
+    set_runtime(runtime)
+    monkeypatch.setattr(retrieval, "logger", structlog.get_logger("test"))
+    try:
+        org, h = await _org(client)
+        src = await _incident(client, org, h, "Checkout payment gateway timeout")
+        await _incident(client, org, h, "Checkout payment gateway timeout errors")
+        with capture_logs() as logs:
+            assert await _run(test_session_factory, src, RetrievalMode.HYBRID_RERANK) == []
+        event = next(e for e in logs if e["event"] == "similarity.search")
+        assert event["outcome"] == "no_reranker"
+        assert await _similar(client, org, h, src) == []
+        # Non-rerank modes are unaffected.
+        assert len(await _run(test_session_factory, src, RetrievalMode.HYBRID)) == 1
+    finally:
+        set_runtime(None)
+        runtime.shutdown()
+
+
+async def test_unauthenticated_similar_request_does_not_consume_budget(
+    client: AsyncClient, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await _org(client)
+    src = await _incident(client, org, h, "Anything")
+    limit = get_settings().embeddings.similar_rate_limit_per_minute
+    for _ in range(limit + 1):
+        assert (await client.get(_url(org, src))).status_code in (401, 403)
+    assert (await client.get(_url(org, src), headers=h)).status_code == 200
+
+
+async def test_non_member_cannot_consume_org_budget(
+    client: AsyncClient, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await _org(client)
+    _, outsider = await _org(client)
+    src = await _incident(client, org, h, "Anything")
+    limit = get_settings().embeddings.similar_rate_limit_per_minute
+    for _ in range(limit + 1):
+        assert (await client.get(_url(org, src), headers=outsider)).status_code == 404
+    assert (await client.get(_url(org, src), headers=h)).status_code == 200
