@@ -120,3 +120,61 @@ def test_get_set_runtime() -> None:
     set_runtime(None)
     assert get_runtime() is None
     rt.shutdown()
+
+
+def _patch_loader(monkeypatch: pytest.MonkeyPatch, verify_ok_after_download: bool) -> list[str]:
+    from app.modules.similarity import fastembed_models as fm
+
+    calls: list[str] = []
+    downloaded: set[str] = set()
+
+    def fake_download(name: str, cache_dir: str) -> None:
+        calls.append("download")
+        downloaded.add(name)
+
+    def fake_verify(cache_dir: str, name: str, manifest: dict[str, dict[str, str]]) -> None:
+        calls.append("verify")
+        if name not in downloaded or not verify_ok_after_download:
+            raise fm.ModelVerificationError("bad")
+
+    class Stub:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            calls.append("construct")
+
+    monkeypatch.setattr(fm, "download_embedder_files", fake_download)
+    monkeypatch.setattr(fm, "download_reranker_files", fake_download)
+    monkeypatch.setattr(fm, "verify_model_files", fake_verify)
+    monkeypatch.setattr(fm, "load_manifest", lambda: {"e": {"f": "1"}, "r": {"f": "1"}})
+    monkeypatch.setattr(fm, "FastembedEmbedder", Stub)
+    monkeypatch.setattr(fm, "FastembedReranker", Stub)
+    return calls
+
+
+async def test_missing_files_are_downloaded_verified_then_constructed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import EmbeddingSettings
+    from app.modules.similarity.runtime import build_fastembed_runtime
+
+    calls = _patch_loader(monkeypatch, verify_ok_after_download=True)
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e", rerank_model="r"))
+    rt.start_loading()
+    assert await rt.wait_ready(5)
+    one_model = ["verify", "download", "verify", "construct"]
+    assert calls == one_model + one_model
+    rt.shutdown()
+
+
+async def test_verify_failure_after_download_fails_and_never_constructs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import EmbeddingSettings
+    from app.modules.similarity.runtime import RuntimeState, build_fastembed_runtime
+
+    calls = _patch_loader(monkeypatch, verify_ok_after_download=False)
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e", rerank_model="r"))
+    rt.start_loading()
+    assert not await rt.wait_ready(5)
+    assert rt.state is RuntimeState.FAILED
+    assert calls == ["verify", "download", "verify"]
+    rt.shutdown()

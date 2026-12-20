@@ -142,17 +142,21 @@ def build_fastembed_runtime(
     from app.modules.similarity.fastembed_models import (
         FastembedEmbedder,
         FastembedReranker,
+        download_embedder_files,
+        download_reranker_files,
+        ensure_verified,
         load_manifest,
-        verify_model_files,
     )
 
     def load() -> tuple[Embedder, Reranker | None]:
         manifest = load_manifest()
-        verify_model_files(settings.cache_dir, settings.embed_model, manifest)
+        ensure_verified(settings.cache_dir, settings.embed_model, manifest, download_embedder_files)
         embedder = FastembedEmbedder(settings.embed_model, settings.cache_dir)
         reranker: Reranker | None = None
         if with_reranker:
-            verify_model_files(settings.cache_dir, settings.rerank_model, manifest)
+            ensure_verified(
+                settings.cache_dir, settings.rerank_model, manifest, download_reranker_files
+            )
             reranker = FastembedReranker(settings.rerank_model, settings.cache_dir)
         return embedder, reranker
 

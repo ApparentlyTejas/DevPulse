@@ -73,6 +73,8 @@ include = ["app*", "mcp_server*"]
 
 [project.scripts]
 devpulse-mcp = "mcp_server.server:main"
+devpulse-download-models = "app.modules.similarity.cli:download_models_main"
+devpulse-reindex-embeddings = "app.modules.similarity.cli:reindex_main"
 
 # ============================================================================
 # Ruff — lint + format. Replaces flake8, isort, black, pyupgrade, and more.
@@ -109,6 +111,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]   # asserts are fine in tests
 "alembic/env.py" = ["E402"]
+"app/modules/similarity/cli.py" = ["T201"]  # CLI output goes to stdout/stderr
 
 [tool.ruff.format]
 quote-style = "double"
