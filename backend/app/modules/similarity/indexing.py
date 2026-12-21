@@ -41,6 +41,7 @@ class IndexOutcome(StrEnum):
     UNCHANGED = "unchanged"
     MISSING_INCIDENT = "missing_incident"
     NOT_READY = "not_ready"
+    MODEL_FAILED = "model_failed"
     DISABLED = "disabled"
     ERROR = "error"
 
@@ -87,6 +88,9 @@ async def _index(
 ) -> IndexOutcome:
     if runtime is None:
         return IndexOutcome.DISABLED
+    if runtime.state is RuntimeState.FAILED:
+        # Final: the runtime never recovers, so retrying cannot help.
+        return IndexOutcome.MODEL_FAILED
     if runtime.state is not RuntimeState.READY:
         return IndexOutcome.NOT_READY
 
@@ -240,7 +244,11 @@ async def reconcile(
             outcome = await index_incident(session_factory, settings, incident_id, runtime=runtime)
             if outcome in (IndexOutcome.WRITTEN, IndexOutcome.UNCHANGED):
                 written += 1
-            elif outcome in (IndexOutcome.NOT_READY, IndexOutcome.DISABLED):
+            elif outcome in (
+                IndexOutcome.NOT_READY,
+                IndexOutcome.DISABLED,
+                IndexOutcome.MODEL_FAILED,
+            ):
                 stop = True
                 break
     logger.info(

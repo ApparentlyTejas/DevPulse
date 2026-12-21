@@ -11,18 +11,20 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from app.core.config import EmbeddingSettings, get_settings
+from app.core.config import EmbeddingSettings, Settings, get_settings
 from app.main import create_app
 from app.modules.incidents.models import Incident
 from app.modules.similarity import retrieval
 from app.modules.similarity.models import IncidentEmbedding
 from app.modules.similarity.retrieval import find_similar_for_incident
 from app.modules.similarity.runtime import (
-    RuntimeState,
     SimilarityNotReadyError,
     SimilarityRuntime,
+    get_runtime,
     set_runtime,
 )
+from app.workers.queue import get_job_queue
+from tests.similarity_fakes import RecordingJobQueue
 
 pytestmark = pytest.mark.integration
 
@@ -71,7 +73,9 @@ async def _run(factory: Factory, incident_id: UUID, min_score: float = 0.0) -> l
     async with factory() as s:
         inc = await s.get(Incident, incident_id)
         assert inc is not None
-        matches = await find_similar_for_incident(s, EmbeddingSettings(), inc, min_score=min_score)
+        matches = await find_similar_for_incident(
+            s, EmbeddingSettings(enabled=True), inc, min_score=min_score
+        )
         return [m.incident.id for m in matches]
 
 
@@ -159,7 +163,36 @@ async def test_single_incident_org_returns_empty(
     assert await _similar(client, org, h, src) == []
 
 
-async def test_missing_embedding_returns_results_without_writing(
+async def test_unindexed_source_returns_503_and_enqueues_one_job(
+    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await _org(client)
+    src = await _incident(client, org, h, "Checkout payment gateway timeout")
+    await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    async with test_session_factory() as s:
+        version = await s.scalar(select(Incident.version).where(Incident.id == src))
+        await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == src))
+        await s.commit()
+    queue = RecordingJobQueue()
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
+
+    resp = await client.get(_url(org, src), headers=h)
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "This incident is still being indexed."
+    assert resp.headers["Retry-After"] == "5"
+    assert queue.calls == [(src, version)]
+    # The API never writes the vector itself.
+    async with test_session_factory() as s:
+        count = await s.scalar(
+            select(func.count())
+            .select_from(IncidentEmbedding)
+            .where(IncidentEmbedding.incident_id == src)
+        )
+    assert count == 0
+
+
+async def test_unindexed_request_after_worker_indexes_it_succeeds(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     org, h = await _org(client)
@@ -168,17 +201,38 @@ async def test_missing_embedding_returns_results_without_writing(
     async with test_session_factory() as s:
         await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == src))
         await s.commit()
+    # The default inline queue plays the worker: the 503 request queues and runs the job.
+    assert (await client.get(_url(org, src), headers=h)).status_code == 503
+    assert close in [UUID(o["id"]) for o in await _similar(client, org, h, src)]
+
+
+async def test_source_vector_from_another_model_is_a_503_not_a_query(
+    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await _org(client)
+    src = await _incident(client, org, h, "Checkout payment gateway timeout")
+    await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    await _set_model(test_session_factory, src, "some/other-model")
+    queue = RecordingJobQueue()
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
+
+    resp = await client.get(_url(org, src), headers=h)
+
+    assert resp.status_code == 503
+    assert len(queue.calls) == 1
+
+
+async def test_indexed_incidents_need_no_runtime_in_the_api(
+    client: AsyncClient, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await _org(client)
+    src = await _incident(client, org, h, "Checkout payment gateway timeout")
+    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    # Indexing is done; from here on the API process has no model at all.
+    set_runtime(None)
+    assert get_runtime() is None
     out = await _similar(client, org, h, src)
-    assert close in [UUID(o["id"]) for o in out]
-    async with test_session_factory() as s:
-        count = (
-            await s.execute(
-                select(func.count())
-                .select_from(IncidentEmbedding)
-                .where(IncidentEmbedding.incident_id == src)
-            )
-        ).scalar_one()
-    assert count == 0
+    assert [UUID(o["id"]) for o in out] == [close]
 
 
 async def test_special_characters_and_very_short_text_do_not_error(
@@ -213,39 +267,6 @@ async def test_disabled_returns_empty(client: AsyncClient) -> None:
     org, h = await _org(client)
     src = await _incident(client, org, h, "Anything")
     assert await _similar(client, org, h, src) == []
-
-
-async def test_failed_models_return_empty(client: AsyncClient) -> None:
-    def boom() -> None:
-        raise RuntimeError("bad files")
-
-    runtime = SimilarityRuntime(boom)  # type: ignore[arg-type]
-    runtime.start_loading()
-    await runtime.wait_ready(10.0)
-    assert runtime.state is RuntimeState.FAILED
-    set_runtime(runtime)
-    try:
-        org, h = await _org(client)
-        src = await _incident(client, org, h, "Anything")
-        assert await _similar(client, org, h, src) == []
-    finally:
-        set_runtime(None)
-        runtime.shutdown()
-
-
-async def test_loading_models_return_503_with_retry_after(client: AsyncClient) -> None:
-    runtime = SimilarityRuntime(lambda: None)  # type: ignore[arg-type,return-value]
-    set_runtime(runtime)  # never started: stays LOADING
-    try:
-        org, h = await _org(client)
-        src = await _incident(client, org, h, "Anything")
-        resp = await client.get(_url(org, src), headers=h)
-        assert resp.status_code == 503
-        assert resp.json()["detail"] == "Similar incidents are still warming up."
-        assert resp.headers["Retry-After"] == "30"
-    finally:
-        set_runtime(None)
-        runtime.shutdown()
 
 
 async def test_rate_limited_returns_429(
@@ -286,33 +307,26 @@ async def test_search_log_event_has_timings_and_no_text(
     assert "Secretive" not in repr(e)
 
 
-async def test_readyz_reports_similarity_state_without_changing_status() -> None:
+def _readyz_similarity(enabled: bool) -> tuple[dict, int]:  # type: ignore[type-arg]
     from fastapi.testclient import TestClient
 
-    runtime = SimilarityRuntime(lambda: (_ for _ in ()).throw(RuntimeError("x")))  # type: ignore[arg-type,return-value]
-    runtime.start_loading()
-    await runtime.wait_ready(10.0)
-    set_runtime(runtime)
-    try:
-        app = create_app()
-        with TestClient(app) as http:
-            resp = http.get("/readyz")
-        body = resp.json()
-        assert body["checks"]["similarity"] == {"status": "failed"}
-        # Status code still follows db/redis only (whatever they are here).
-        ok = body["checks"]["db"]["status"] == "ok" and body["checks"]["redis"]["status"] == "ok"
-        assert resp.status_code == (200 if ok else 503)
-    finally:
-        set_runtime(None)
-        runtime.shutdown()
+    settings = Settings()
+    settings.embeddings.enabled = enabled
+    with TestClient(create_app(settings)) as http:
+        resp = http.get("/readyz")
+    return resp.json(), resp.status_code
 
 
-async def test_readyz_similarity_disabled_by_default() -> None:
-    from fastapi.testclient import TestClient
+async def test_readyz_reports_similarity_enabled_without_changing_status() -> None:
+    body, code = _readyz_similarity(True)
+    assert body["checks"]["similarity"] == {"status": "enabled"}
+    # Status code still follows db/redis only (whatever they are here).
+    ok = body["checks"]["db"]["status"] == "ok" and body["checks"]["redis"]["status"] == "ok"
+    assert code == (200 if ok else 503)
 
-    set_runtime(None)
-    with TestClient(create_app()) as http:
-        body = http.get("/readyz").json()
+
+async def test_readyz_similarity_disabled() -> None:
+    body, _ = _readyz_similarity(False)
     assert body["checks"]["similarity"] == {"status": "disabled"}
 
 
@@ -332,31 +346,6 @@ async def test_row_from_another_model_is_never_returned_even_when_nearest(
     ids = await _run(test_session_factory, src)
     assert twin not in ids
     assert ids == [far]
-
-
-async def test_stale_model_source_vector_is_not_used_as_the_query(
-    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
-) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
-    await _incident(client, org, h, "Coffee machine broken in kitchen")
-    # Poison the source's stored vector with the vector of an unrelated incident,
-    # then mark it as produced by another model: it must be recomputed, not used.
-    async with test_session_factory() as s:
-        other = await s.scalar(
-            select(IncidentEmbedding.embedding)
-            .join(Incident, Incident.id == IncidentEmbedding.incident_id)
-            .where(Incident.title == "Coffee machine broken in kitchen", Incident.org_id == org)
-        )
-        await s.execute(
-            update(IncidentEmbedding)
-            .where(IncidentEmbedding.incident_id == src)
-            .values(embedding=other, model="some/other-model")
-        )
-        await s.commit()
-    ids = await _run(test_session_factory, src)
-    assert ids[0] == close
 
 
 async def test_threshold_filters_and_scores_are_cosine_similarity(

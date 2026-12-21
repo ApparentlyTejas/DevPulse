@@ -231,6 +231,27 @@ async def test_index_disabled_and_not_ready_outcomes(
     assert await _get_row(test_session_factory, iid) is None
 
 
+async def test_failed_runtime_gives_a_distinct_outcome_and_reconcile_stops(
+    client: AsyncClient, test_session_factory: Factory
+) -> None:
+    def boom() -> None:
+        raise RuntimeError("bad files")
+
+    failed = SimilarityRuntime(boom)  # type: ignore[arg-type]
+    failed.start_loading()
+    await failed.wait_ready(10.0)
+    try:
+        iid = await _make_incident(test_session_factory, await _org_id(client))
+        settings = EmbeddingSettings()
+        outcome = await index_incident(test_session_factory, settings, iid, runtime=failed)
+        assert outcome is IndexOutcome.MODEL_FAILED
+        result = await reconcile(test_session_factory, settings, runtime=failed)
+        assert result.written == 0
+        assert result.found == 1  # stopped after the first failure, did not grind on
+    finally:
+        failed.shutdown()
+
+
 async def test_index_error_is_swallowed(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:

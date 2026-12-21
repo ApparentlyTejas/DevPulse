@@ -48,6 +48,9 @@ async def index_incident_job(ctx: dict[str, Any], incident_id: str) -> str:
         if tries < MAX_TRIES:
             raise Retry(defer=ERROR_DEFER_SECONDS * tries)
         raise RuntimeError("index_incident failed after retries")
+    if outcome is IndexOutcome.MODEL_FAILED:
+        # The model never loaded; retrying cannot help. Fail loudly, once.
+        logger.error("similarity.index_model_failed", incident_id=incident_id)
     return outcome.value
 
 
@@ -69,7 +72,20 @@ async def startup(ctx: dict[str, Any]) -> None:
     if settings.embeddings.enabled:
         runtime = build_fastembed_runtime(settings.embeddings)
         set_runtime(runtime)
-        runtime.start_loading()  # non-blocking; early jobs Retry until it is ready
+        runtime.start_loading()
+        # Only the worker embeds, so a worker without a model is useless. Wait for the
+        # load and exit non-zero on failure: a restart policy retries transient causes
+        # (a failed download), while a tampered cache keeps failing, loudly.
+        if not await runtime.wait_ready(settings.embeddings.ready_wait_seconds):
+            logger.error(
+                "similarity.model_failed",
+                model=settings.embeddings.embed_model,
+                state=runtime.state.value,
+            )
+            runtime.shutdown()
+            set_runtime(None)
+            await engine.dispose()
+            raise RuntimeError("similarity model failed to load or verify; refusing to start")
     logger.info("worker.startup", embeddings_enabled=settings.embeddings.enabled)
 
 
@@ -102,7 +118,7 @@ class WorkerSettings:
     max_tries = MAX_TRIES
     job_timeout = INDEX_JOB_TIMEOUT_SECONDS
     # `arq --check` (compose healthcheck) reads this key; refresh well inside its TTL.
-    health_check_interval = 60
+    health_check_interval = 30
     redis_settings = _redis_settings()
     on_startup = startup
     on_shutdown = shutdown

@@ -12,8 +12,8 @@ from app.db.session import DbSession
 from app.modules.auth.deps import CurrentUser
 from app.modules.incidents.service import IncidentNotFoundError, OrgNotFoundError
 from app.modules.similarity import retrieval
-from app.modules.similarity.runtime import SimilarityNotReadyError
 from app.modules.similarity.schemas import SimilarIncidentOut
+from app.workers.queue import JobQueueDep, enqueue_index_safely
 
 router = APIRouter()
 
@@ -33,7 +33,11 @@ _similar_rate_limit = Depends(
     dependencies=[_similar_rate_limit],
 )
 async def list_similar_incidents(
-    org_id: UUID, incident_id: UUID, db: DbSession, current_user: CurrentUser
+    org_id: UUID,
+    incident_id: UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+    queue: JobQueueDep,
 ) -> list[SimilarIncidentOut]:
     try:
         matches = await retrieval.find_similar(
@@ -47,11 +51,14 @@ async def list_similar_incidents(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found"
         ) from exc
-    except SimilarityNotReadyError as exc:
+    except retrieval.SimilarityNotIndexedError as exc:
+        # The worker owns the model. Ask it to index this version (one job per
+        # incident version) and let the client retry.
+        await enqueue_index_safely(queue, exc.incident_id, exc.version)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Similar incidents are still warming up.",
-            headers={"Retry-After": "30"},
+            detail="This incident is still being indexed.",
+            headers={"Retry-After": "5"},
         ) from exc
     return [
         SimilarIncidentOut(

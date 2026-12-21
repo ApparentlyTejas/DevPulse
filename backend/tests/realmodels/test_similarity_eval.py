@@ -29,7 +29,7 @@ from app.modules.organizations.models import Organization
 from app.modules.services.models import Service
 from app.modules.similarity.indexing import IndexOutcome, index_incident
 from app.modules.similarity.retrieval import find_similar_for_incident
-from app.modules.similarity.runtime import build_fastembed_runtime, set_runtime
+from app.modules.similarity.runtime import build_fastembed_runtime
 
 pytestmark = [
     pytest.mark.realmodels,
@@ -271,7 +271,6 @@ async def test_similarity_eval(test_session_factory: Factory) -> None:
     runtime = build_fastembed_runtime(base)
     runtime.start_loading()
     assert await runtime.wait_ready(900.0), "real model failed to load"
-    set_runtime(runtime)
 
     recall3: list[float] = []
     hit3: list[float] = []
@@ -306,7 +305,6 @@ async def test_similarity_eval(test_session_factory: Factory) -> None:
             per_cluster[cluster_of[qid]].append(found / len(relevant))
             pairs.extend((qn, m.score, by_uuid[m.incident.id] in relevant) for m in matches[:TOP_N])
     finally:
-        set_runtime(None)
         runtime.shutdown()
 
     total_relevant = sum(len(members[cluster_of[q]]) - 1 for q in queries)

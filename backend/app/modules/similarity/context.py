@@ -18,7 +18,10 @@ from app.core.config import EmbeddingSettings
 from app.core.logging import get_logger
 from app.modules.ai.models import Postmortem
 from app.modules.incidents.models import Incident, IncidentStatus
-from app.modules.similarity.retrieval import find_similar_for_incident
+from app.modules.similarity.retrieval import (
+    SimilarityNotIndexedError,
+    find_similar_for_incident,
+)
 
 logger = get_logger(__name__)
 
@@ -92,6 +95,10 @@ async def similar_context_for_prompt(
                 )
                 for m in matches
             ]
+    except SimilarityNotIndexedError:
+        # Not indexed yet: go without context. The panel's own request queues the job.
+        logger.info("similarity.prompt_context_skipped", incident_id=str(incident.id))
+        return []
     except Exception as exc:
         logger.warning(
             "similarity.prompt_context_failed",

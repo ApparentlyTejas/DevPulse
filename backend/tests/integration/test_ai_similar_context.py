@@ -8,14 +8,15 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from app.modules.ai import service as ai_service
 from app.modules.ai.models import IncidentTriage, Postmortem
 from app.modules.similarity import context as similarity_context
-from app.modules.similarity.runtime import SimilarityNotReadyError, SimilarityRuntime
+from app.modules.similarity.models import IncidentEmbedding
+from app.modules.similarity.runtime import SimilarityRuntime
 
 pytestmark = pytest.mark.integration
 
@@ -170,20 +171,26 @@ async def test_triage_succeeds_when_similarity_raises(
     assert "secret" not in str(failed)
 
 
-async def test_triage_succeeds_while_models_loading(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, similarity_runtime: SimilarityRuntime
+async def test_triage_and_postmortem_succeed_without_context_when_unindexed(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    test_session_factory: Factory,
+    similarity_runtime: SimilarityRuntime,
 ) -> None:
     org_id, hdrs = await _org(client)
+    await _incident(client, org_id, hdrs, "Checkout gateway 502 errors upstream timeout")
     source = await _incident(client, org_id, hdrs, "Checkout gateway 502 errors upstream")
+    async with test_session_factory() as s:
+        await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == source))
+        await s.commit()
     prompts = _capture_prompts(monkeypatch, _ToolBlock())
 
-    async def loading(*_a: object, **_k: object) -> list[object]:
-        raise SimilarityNotReadyError("still loading")
-
-    monkeypatch.setattr(similarity_context, "find_similar_for_incident", loading)
-
     assert await _triage(client, org_id, hdrs, source) == 201
+    pm_prompts = _capture_prompts(monkeypatch, _TextBlock())
+    assert await _postmortem(client, org_id, hdrs, source) == 201
+
     assert _MARKER not in prompts[0]
+    assert _MARKER not in pm_prompts[0]
 
 
 async def test_postmortem_prompt_includes_resolved_match_excerpt(

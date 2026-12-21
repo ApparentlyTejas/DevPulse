@@ -35,19 +35,24 @@ def arq_redis_settings(settings: Settings, *, conn_retries: int) -> RedisSetting
 
 
 class JobQueue(Protocol):
-    async def enqueue_index(self, incident_id: UUID) -> None: ...
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
+        """Queue an index job. With a version the job id is `index:{id}:{version}`, so
+        repeated requests for the same incident version queue one job, not many."""
+        ...
 
 
 class ArqJobQueue:
     def __init__(self, pool: ArqRedis) -> None:
         self._pool = pool
 
-    async def enqueue_index(self, incident_id: UUID) -> None:
-        await self._pool.enqueue_job(INDEX_JOB_NAME, str(incident_id))
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
+        job_id = None if version is None else f"index:{incident_id}:{version}"
+        # arq returns None (and queues nothing) when a job with this id already exists.
+        await self._pool.enqueue_job(INDEX_JOB_NAME, str(incident_id), _job_id=job_id)
 
 
 class NullJobQueue:
-    async def enqueue_index(self, incident_id: UUID) -> None:
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         return None
 
 
@@ -61,10 +66,14 @@ def get_job_queue(request: Request) -> JobQueue:
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 
 
-async def enqueue_index_safely(queue: JobQueue, incident_id: UUID) -> None:
+async def enqueue_index_safely(
+    queue: JobQueue, incident_id: UUID, version: int | None = None
+) -> None:
     """Enqueue an index job. Indexing must never fail the request, so errors are logged."""
     try:
-        await asyncio.wait_for(queue.enqueue_index(incident_id), timeout=ENQUEUE_TIMEOUT_SECONDS)
+        await asyncio.wait_for(
+            queue.enqueue_index(incident_id, version), timeout=ENQUEUE_TIMEOUT_SECONDS
+        )
     except Exception as exc:
         logger.warning(
             "similarity.enqueue_failed", incident_id=str(incident_id), error=type(exc).__name__

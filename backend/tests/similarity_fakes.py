@@ -56,5 +56,15 @@ class InlineJobQueue:
         self._session_factory = session_factory
         self._settings = EmbeddingSettings(enabled=True)
 
-    async def enqueue_index(self, incident_id: UUID) -> None:
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         await index_incident(self._session_factory, self._settings, incident_id)
+
+
+class RecordingJobQueue:
+    """Records enqueue calls and does nothing else, like a queue whose worker is busy."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[UUID, int | None]] = []
+
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
+        self.calls.append((incident_id, version))

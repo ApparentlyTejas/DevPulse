@@ -8,18 +8,21 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+import structlog
 from arq import Retry, create_pool
 from arq.connections import RedisSettings
 from arq.worker import Worker
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from structlog.testing import capture_logs
 
 from app.core.config import get_settings
 from app.main import create_app
 from app.modules.similarity.indexing import IndexOutcome
 from app.modules.similarity.models import IncidentEmbedding
 from app.modules.similarity.runtime import SimilarityRuntime, set_runtime
+from app.workers import settings as worker_module
 from app.workers.queue import (
     ArqJobQueue,
     NullJobQueue,
@@ -96,7 +99,7 @@ async def test_edit_title_reindexes(
 
 
 class _ExplodingQueue:
-    async def enqueue_index(self, incident_id: UUID) -> None:
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         raise ConnectionError("redis is down")
 
 
@@ -110,7 +113,7 @@ async def test_enqueue_failure_does_not_fail_create(client: AsyncClient) -> None
 
 
 class _StalledQueue:
-    async def enqueue_index(self, incident_id: UUID) -> None:
+    async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         await asyncio.sleep(30)
 
 
@@ -176,6 +179,34 @@ async def test_index_job_retries_when_not_ready(test_session_factory: Factory) -
     assert info.value.defer_score == 30_000
 
 
+async def test_index_job_does_not_retry_a_failed_model(
+    test_session_factory: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The module logger may already be cached by earlier tests; use a fresh one.
+    monkeypatch.setattr(worker_module, "logger", structlog.get_logger("test"))
+
+    def boom() -> None:
+        raise RuntimeError("bad files")
+
+    failed = SimilarityRuntime(boom)  # type: ignore[arg-type]
+    failed.start_loading()
+    await failed.wait_ready(10.0)
+    set_runtime(failed)
+    try:
+        # Not a Retry and not an exception: a distinct outcome, logged as an error.
+        with capture_logs() as logs:
+            result = await index_incident_job(
+                {"session_factory": test_session_factory}, str(uuid4())
+            )
+    finally:
+        set_runtime(None)
+        failed.shutdown()
+    assert result == IndexOutcome.MODEL_FAILED.value
+    events = [e for e in logs if e["event"] == "similarity.index_model_failed"]
+    assert len(events) == 1
+    assert events[0]["log_level"] == "error"
+
+
 async def test_index_job_raises_on_error_outcome(
     test_session_factory: Factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -212,6 +243,38 @@ async def test_reconcile_job_reports_counts(
     assert set(out) == {"found", "written", "budget_stopped"}
 
 
+class _FakePool:
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    async def enqueue_job(self, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((args, kwargs))
+
+
+async def test_arq_queue_uses_a_deduplicating_job_id_for_versioned_requests() -> None:
+    pool = _FakePool()
+    iid = uuid4()
+    await ArqJobQueue(pool).enqueue_index(iid, 7)  # type: ignore[arg-type]
+    await ArqJobQueue(pool).enqueue_index(iid)  # type: ignore[arg-type]
+    assert pool.calls[0] == (("index_incident_job", str(iid)), {"_job_id": f"index:{iid}:7"})
+    assert pool.calls[1][1] == {"_job_id": None}
+
+
+async def test_same_incident_version_queues_one_job_in_real_redis(redis_url: str) -> None:
+    settings = RedisSettings.from_dsn(redis_url)
+    pool = await create_pool(settings)
+    try:
+        iid = uuid4()
+        queue = ArqJobQueue(pool)
+        for _ in range(3):
+            await queue.enqueue_index(iid, 4)
+        await queue.enqueue_index(iid, 5)
+        queued = [j for j in await pool.queued_jobs() if j.args == (str(iid),)]
+        assert sorted(j.job_id for j in queued) == sorted([f"index:{iid}:4", f"index:{iid}:5"])
+    finally:
+        await pool.aclose()
+
+
 def test_worker_settings_shape() -> None:
     assert WorkerSettings.max_tries == 5
     assert [f.__name__ for f in WorkerSettings.functions] == ["index_incident_job"]
@@ -219,6 +282,8 @@ def test_worker_settings_shape() -> None:
     (cron_job,) = WorkerSettings.cron_jobs
     assert cron_job.unique is True
     assert cron_job.minute == set(range(0, 60, 10))
+    # arq --check's key lives interval + 1 s; 30 s leaves a wide margin for a slow tick.
+    assert WorkerSettings.health_check_interval == 30
 
 
 def test_reconcile_cron_timeout_exceeds_the_time_budget() -> None:

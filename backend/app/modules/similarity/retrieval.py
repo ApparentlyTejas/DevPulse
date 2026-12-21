@@ -20,15 +20,22 @@ from app.core.logging import get_logger
 from app.modules.incidents import service as incidents_service
 from app.modules.incidents.models import Incident
 from app.modules.similarity.models import IncidentEmbedding
-from app.modules.similarity.runtime import (
-    RuntimeState,
-    SimilarityNotReadyError,
-    SimilarityRuntime,
-    get_runtime,
-)
-from app.modules.similarity.text import embedding_text
 
 logger = get_logger(__name__)
+
+
+class SimilarityNotIndexedError(Exception):
+    """The source incident has no stored vector from the configured model yet.
+
+    Retrieval never embeds (only the worker loads the model), so the caller
+    decides what to do: the endpoint asks for an index job and tells the client
+    to retry, prompts simply go without context.
+    """
+
+    def __init__(self, incident_id: UUID, version: int) -> None:
+        super().__init__(f"incident {incident_id} version {version} is not indexed")
+        self.incident_id = incident_id
+        self.version = version
 
 
 @dataclass(frozen=True)
@@ -62,10 +69,8 @@ def _ms(start: float) -> int:
     return int((time.perf_counter() - start) * 1000)
 
 
-async def _stored_or_computed_vector(
-    db: AsyncSession, runtime: SimilarityRuntime, incident: Incident, model: str
-) -> list[float]:
-    """The incident's stored vector if the configured model made it, else a fresh one."""
+async def _stored_vector(db: AsyncSession, incident: Incident, model: str) -> list[float]:
+    """The incident's stored vector from the configured model, within its own org."""
     stored = await db.scalar(
         select(IncidentEmbedding.embedding).where(
             IncidentEmbedding.incident_id == incident.id,
@@ -73,10 +78,9 @@ async def _stored_or_computed_vector(
             IncidentEmbedding.model == model,
         )
     )
-    if stored is not None:
-        return [float(x) for x in stored]
-    vectors = await runtime.embed([embedding_text(incident.title, incident.description)])
-    return vectors[0]
+    if stored is None:
+        raise SimilarityNotIndexedError(incident.id, incident.version)
+    return [float(x) for x in stored]
 
 
 async def _load_incidents(db: AsyncSession, org_id: UUID, ids: list[UUID]) -> dict[UUID, Incident]:
@@ -93,17 +97,18 @@ async def find_similar_for_incident(
     *,
     min_score: float,
 ) -> list[SimilarMatch]:
-    runtime = get_runtime()
-    if runtime is None or runtime.state is RuntimeState.FAILED:
+    """Matches for `incident`, or [] when disabled.
+
+    Raises `SimilarityNotIndexedError` when the incident has no current-model vector.
+    """
+    if not settings.enabled:
         return []
-    if runtime.state is RuntimeState.LOADING:
-        raise SimilarityNotReadyError("similarity models are still loading")
 
     total_start = time.perf_counter()
     org_id, source_id = incident.org_id, incident.id
 
     start = time.perf_counter()
-    vector = await _stored_or_computed_vector(db, runtime, incident, settings.embed_model)
+    vector = await _stored_vector(db, incident, settings.embed_model)
     candidates = await dense_candidates(
         db, org_id, source_id, vector, settings.top_k, settings.embed_model
     )

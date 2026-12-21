@@ -22,11 +22,6 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
-from app.modules.similarity.runtime import (
-    build_fastembed_runtime,
-    get_runtime,
-    set_runtime,
-)
 from app.workers.queue import arq_redis_settings
 
 logger = get_logger(__name__)
@@ -76,14 +71,10 @@ def _build_lifespan(
         redis_client = create_redis(settings)
         app.state.redis = redis_client
 
-        # --- similarity runtime + arq pool (only when similarity is on) ---
+        # --- arq pool (only when similarity is on) ---
+        # The API never loads the model; it only enqueues jobs for the worker.
         arq_pool = None
-        runtime = None
         if settings.embeddings.enabled:
-            # Models load in the background; the API serves while they warm up.
-            runtime = build_fastembed_runtime(settings.embeddings)
-            set_runtime(runtime)
-            runtime.start_loading()
             try:
                 arq_pool = await create_pool(arq_redis_settings(settings, conn_retries=0))
                 app.state.arq_pool = arq_pool
@@ -95,9 +86,6 @@ def _build_lifespan(
             yield
         finally:
             logger.info("app.shutdown")
-            if runtime is not None:
-                runtime.shutdown()
-                set_runtime(None)
             if arq_pool is not None:
                 await arq_pool.aclose()
             await redis_client.aclose()
@@ -131,7 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     _configure_cors(app, settings)
-    _register_health_endpoints(app)
+    _register_health_endpoints(app, settings)
     app.include_router(api_router, prefix=settings.api.v1_prefix)
 
     return app
@@ -151,7 +139,7 @@ def _configure_cors(app: FastAPI, settings: Settings) -> None:
     )
 
 
-def _register_health_endpoints(app: FastAPI) -> None:
+def _register_health_endpoints(app: FastAPI, settings: Settings) -> None:
     """Liveness + readiness probes.
 
     /healthz: process is alive — never depends on external services.
@@ -171,8 +159,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
 
         overall_ok = db_result["status"] == "ok" and redis_result["status"] == "ok"
         # Informational only: similarity never changes the status code.
-        runtime = get_runtime()
-        similarity_status = "disabled" if runtime is None else runtime.state.value
+        similarity_status = "enabled" if settings.embeddings.enabled else "disabled"
         return JSONResponse(
             status_code=status.HTTP_200_OK if overall_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
             content={

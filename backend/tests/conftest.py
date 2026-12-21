@@ -32,6 +32,7 @@ from testcontainers.redis import RedisContainer
 
 from alembic import command
 from alembic.config import Config
+from app.core.config import get_settings
 from app.db.redis import get_redis
 from app.db.session import get_db_session
 from app.main import create_app
@@ -170,9 +171,26 @@ async def client(
         yield ac
 
 
+@pytest.fixture
+def similarity_enabled() -> Iterator[None]:
+    """Turn the similar-incidents feature on in the cached app settings."""
+    emb = get_settings().embeddings
+    previous = emb.enabled
+    emb.enabled = True
+    try:
+        yield
+    finally:
+        emb.enabled = previous
+
+
 @pytest_asyncio.fixture
-async def similarity_runtime() -> AsyncIterator[SimilarityRuntime]:
-    """Install a ready runtime backed by deterministic fakes, then disable it."""
+async def similarity_runtime(similarity_enabled: None) -> AsyncIterator[SimilarityRuntime]:
+    """Enable the feature and install a ready worker-side runtime backed by fakes.
+
+    The API never has a runtime; this one stands in for the worker's, which the
+    inline job queue and direct `index_incident` calls use. Tests that prove the
+    API needs none call `set_runtime(None)` after indexing.
+    """
     runtime = await make_ready_runtime()
     set_runtime(runtime)
     try:
