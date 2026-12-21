@@ -177,6 +177,43 @@ describe("SimilarIncidentsPanel", () => {
     }
   });
 
+  test("Retry after giving up starts a fresh two-minute wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 60));
+
+      renderPanel();
+      await screen.findByText(/still being indexed/);
+      await vi.advanceTimersByTimeAsync(60_500);
+      const retryButton = await screen.findByRole("button", { name: "Retry" });
+
+      retryButton.click();
+      expect(await screen.findByText(/still being indexed/)).toBeTruthy();
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(60_500);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("never polls faster than once a second, whatever Retry-After says", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 0.001));
+
+      renderPanel();
+      await screen.findByText(/still being indexed/);
+      await vi.advanceTimersByTimeAsync(900);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("shows severity as text next to the hidden dot", async () => {
     vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar({ severity: "sev1" })]);
 

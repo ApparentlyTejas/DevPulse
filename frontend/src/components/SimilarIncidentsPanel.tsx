@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../lib/api/client";
 import { listSimilarIncidents } from "../lib/api/similarity";
@@ -21,10 +22,11 @@ function isIndexing(err: unknown): err is ApiError {
   return err instanceof ApiError && err.status === 503;
 }
 
+// Clamped so a strange header can neither hammer the API nor stall the panel.
 function pollSeconds(err: ApiError): number {
-  return err.retryAfterSeconds != null && err.retryAfterSeconds > 0
-    ? err.retryAfterSeconds
-    : DEFAULT_POLL_SECONDS;
+  const s = err.retryAfterSeconds;
+  if (s == null || !Number.isFinite(s) || s <= 0) return DEFAULT_POLL_SECONDS;
+  return Math.min(Math.max(s, 1), 60);
 }
 
 // Same policy as the app default (retry 5xx and network errors twice), except
@@ -60,6 +62,19 @@ function describeSimilarError(
 }
 
 export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPanelProps) {
+  const queryClient = useQueryClient();
+  const queryKey = ["similar", orgId, incidentId];
+  // The query's errorUpdateCount never resets, even after a success, and the
+  // cache outlives this component. So the wait is measured from a baseline
+  // taken when the panel mounts and again whenever the user presses Retry.
+  const [baseline, setBaseline] = useState(() => ({
+    incidentId,
+    count: queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0,
+  }));
+  const baseCount = baseline.incidentId === incidentId ? baseline.count : 0;
+  const waitedTooLong = (errorCount: number, err: ApiError) =>
+    (errorCount - baseCount) * pollSeconds(err) >= MAX_WAIT_SECONDS;
+
   const {
     data: similar,
     isLoading,
@@ -68,21 +83,22 @@ export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPan
     errorUpdateCount,
     refetch,
   } = useQuery({
-    queryKey: ["similar", orgId, incidentId],
+    queryKey,
     queryFn: () => listSimilarIncidents(orgId, incidentId),
     retry: shouldRetry,
-    // errorUpdateCount counts consecutive failures since the last success, so
-    // it measures how long we have been waiting without any extra state.
     refetchInterval: (query) => {
       const err = query.state.error;
       if (!isIndexing(err)) return false;
-      const seconds = pollSeconds(err);
-      return query.state.errorUpdateCount * seconds >= MAX_WAIT_SECONDS ? false : seconds * 1000;
+      return waitedTooLong(query.state.errorUpdateCount, err) ? false : pollSeconds(err) * 1000;
     },
   });
 
-  const gaveUpWaiting =
-    isError && isIndexing(error) && errorUpdateCount * pollSeconds(error) >= MAX_WAIT_SECONDS;
+  const gaveUpWaiting = isError && isIndexing(error) && waitedTooLong(errorUpdateCount, error);
+
+  const retry = () => {
+    setBaseline({ incidentId, count: errorUpdateCount });
+    void refetch();
+  };
 
   let body;
   if (isLoading) {
@@ -95,7 +111,7 @@ export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPan
         {retryable && (
           <button
             type="button"
-            onClick={() => void refetch()}
+            onClick={retry}
             className="rounded border border-hairline px-3 py-2 text-sm text-ink"
           >
             Retry
