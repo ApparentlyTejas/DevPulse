@@ -10,6 +10,7 @@ in bounded batches, so a lost job heals itself.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, cast
@@ -195,6 +196,7 @@ async def find_stale_incident_ids(
 class ReconcileResult:
     found: int
     written: int
+    budget_stopped: bool = False
 
 
 async def reconcile(
@@ -202,19 +204,24 @@ async def reconcile(
     settings: EmbeddingSettings,
     *,
     runtime: SimilarityRuntime | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> ReconcileResult:
     """Re-index stale incidents in batches, up to `reconcile_max_per_run`.
 
-    Stops early when the runtime is disabled or not ready, and when a batch
-    holds only incidents already attempted in this run (so an incident that
-    fails every time cannot spin the loop).
+    Stops early when the runtime is disabled or not ready, when a batch holds
+    only incidents already attempted in this run (so an incident that fails
+    every time cannot spin the loop), and once `reconcile_time_budget_seconds`
+    has elapsed (checked between incidents, so a slow embedder ends the run
+    before arq's job timeout would kill it mid-write). The next run resumes.
     """
     if runtime is None:
         runtime = get_runtime()
     start = time.perf_counter()
+    budget_start = clock()
     attempted: set[UUID] = set()
     written = 0
     stop = False
+    budget_stopped = False
     while not stop and len(attempted) < settings.reconcile_max_per_run:
         batch_size = min(
             settings.reconcile_batch_size, settings.reconcile_max_per_run - len(attempted)
@@ -226,6 +233,9 @@ async def reconcile(
         if not fresh:
             break
         for incident_id in fresh:
+            if clock() - budget_start >= settings.reconcile_time_budget_seconds:
+                stop = budget_stopped = True
+                break
             attempted.add(incident_id)
             outcome = await index_incident(session_factory, settings, incident_id, runtime=runtime)
             if outcome in (IndexOutcome.WRITTEN, IndexOutcome.UNCHANGED):
@@ -237,6 +247,7 @@ async def reconcile(
         "similarity.reconcile",
         found=len(attempted),
         written=written,
+        budget_stopped=budget_stopped,
         duration_ms=int((time.perf_counter() - start) * 1000),
     )
-    return ReconcileResult(found=len(attempted), written=written)
+    return ReconcileResult(found=len(attempted), written=written, budget_stopped=budget_stopped)

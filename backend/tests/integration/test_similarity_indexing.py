@@ -340,6 +340,43 @@ async def test_reconcile_respects_max_per_run(
     assert result.written == 2
 
 
+async def test_reconcile_time_budget_stops_a_run_early(
+    client: AsyncClient,
+    test_session_factory: Factory,
+    similarity_runtime: SimilarityRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = EmbeddingSettings(reconcile_time_budget_seconds=2)
+    await _index_everything(test_session_factory, EmbeddingSettings())
+    org = await _org_id(client)
+    for n in range(3):
+        await _make_incident(test_session_factory, org, f"budgeted {n}")
+
+    ticks = iter(range(1000))  # a fake clock that moves one second per reading
+    monkeypatch.setattr(indexing, "logger", structlog.get_logger("test"))
+    with capture_logs() as logs:
+        result = await reconcile(test_session_factory, settings, clock=lambda: float(next(ticks)))
+    assert result == ReconcileResult(found=1, written=1, budget_stopped=True)
+    event = next(e for e in logs if e["event"] == "similarity.reconcile")
+    assert event["budget_stopped"] is True
+    assert event["written"] == 1
+
+    # The next run picks up where this one stopped.
+    ticks = iter(range(1000))
+    resumed = await reconcile(test_session_factory, settings, clock=lambda: float(next(ticks)))
+    assert resumed.written == 1 and resumed.budget_stopped is True
+
+
+async def test_reconcile_within_budget_reports_not_stopped(
+    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    await _index_everything(test_session_factory, EmbeddingSettings())
+    org = await _org_id(client)
+    await _make_incident(test_session_factory, org, "plenty of time")
+    result = await reconcile(test_session_factory, EmbeddingSettings())
+    assert result == ReconcileResult(found=1, written=1, budget_stopped=False)
+
+
 async def test_reconcile_stops_when_batch_repeats_failures(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
