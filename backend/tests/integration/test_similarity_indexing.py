@@ -166,19 +166,14 @@ async def test_aba_unchanged_cannot_mark_mismatched_row_current(
         await s.commit()  # v3, text back to A
     # Compute-and-compare happened against B's row; simulate the UNCHANGED UPDATE
     # for text A: it must not advance a row that holds B's hash.
-    async with test_session_factory() as s:
-        result = await s.execute(
-            update(IncidentEmbedding)
-            .where(
-                IncidentEmbedding.incident_id == iid,
-                IncidentEmbedding.content_hash == content_hash(settings.embed_model, "text A"),
-                IncidentEmbedding.model == settings.embed_model,
-                IncidentEmbedding.source_version < 3,
-            )
-            .values(source_version=3)
-        )
-        await s.commit()
-    assert result.rowcount == 0  # type: ignore[attr-defined]
+    advanced = await indexing._mark_current_if_unchanged(
+        test_session_factory,
+        incident_id=iid,
+        content_hash=content_hash(settings.embed_model, "text A"),
+        model=settings.embed_model,
+        source_version=3,
+    )
+    assert advanced == 0
     row = await _get_row(test_session_factory, iid)
     assert row is not None
     assert row.source_version == 2

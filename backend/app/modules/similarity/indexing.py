@@ -80,6 +80,35 @@ async def _write_embedding(
     return IndexOutcome.WRITTEN if rows else IndexOutcome.UNCHANGED
 
 
+async def _mark_current_if_unchanged(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    incident_id: UUID,
+    content_hash: str,
+    model: str,
+    source_version: int,
+) -> int:
+    """Same text as the stored row: record that this incident version is covered.
+
+    Forward-only, and conditional on the row still holding the hash and model we
+    compared against, so a concurrent rewrite (A-B-A edits) is never marked current.
+    Returns how many rows it advanced (0 or 1).
+    """
+    async with session_factory() as session:
+        result = await session.execute(
+            update(IncidentEmbedding)
+            .where(
+                IncidentEmbedding.incident_id == incident_id,
+                IncidentEmbedding.content_hash == content_hash,
+                IncidentEmbedding.model == model,
+                IncidentEmbedding.source_version < source_version,
+            )
+            .values(source_version=source_version)
+        )
+        await session.commit()
+    return cast("CursorResult[Any]", result).rowcount
+
+
 async def _index(
     session_factory: async_sessionmaker[AsyncSession],
     settings: EmbeddingSettings,
@@ -121,19 +150,13 @@ async def _index(
         and stored.content_hash == new_hash
         and stored.model == settings.embed_model
     ):
-        # Same text: just record that this incident version is covered.
-        async with session_factory() as session:
-            await session.execute(
-                update(IncidentEmbedding)
-                .where(
-                    IncidentEmbedding.incident_id == incident_id,
-                    IncidentEmbedding.content_hash == new_hash,
-                    IncidentEmbedding.model == settings.embed_model,
-                    IncidentEmbedding.source_version < source_version,
-                )
-                .values(source_version=source_version)
-            )
-            await session.commit()
+        await _mark_current_if_unchanged(
+            session_factory,
+            incident_id=incident_id,
+            content_hash=new_hash,
+            model=settings.embed_model,
+            source_version=source_version,
+        )
         return IndexOutcome.UNCHANGED
 
     return await _write_embedding(
