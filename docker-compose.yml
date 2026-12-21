@@ -51,7 +51,20 @@ services:
     image: redis:7-alpine
     container_name: devpulse-redis
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    # Password defaults to "devpulse" like Postgres does; set REDIS_PASSWORD in .env.
+    command:
+      - redis-server
+      - --save
+      - "60"
+      - "1"
+      - --loglevel
+      - warning
+      - --requirepass
+      - ${REDIS_PASSWORD:-devpulse}
+    environment:
+      # redis-cli reads this, so the healthcheck and `make redis-cli` authenticate
+      # without the password appearing on a command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-devpulse}
     ports:
       # Localhost only, for host tools such as redis-cli (it needs the password).
       - "127.0.0.1:6379:6379"
@@ -82,6 +95,7 @@ services:
       # inside the Compose network regardless of what's in .env.
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
       # The API only enqueues index jobs and never loads the model, so it has no
       # model cache and needs no extra memory for one.
       EMBEDDINGS_ENABLED: "true"
@@ -125,6 +139,7 @@ services:
     environment:
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
       EMBEDDINGS_ENABLED: "true"
       EMBEDDINGS_CACHE_DIR: /models
     volumes:

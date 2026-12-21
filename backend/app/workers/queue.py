@@ -24,12 +24,18 @@ INDEX_JOB_NAME = "index_incident_job"
 ENQUEUE_TIMEOUT_SECONDS = 2.0
 
 
+def _password(settings: Settings) -> str | None:
+    secret = settings.redis.password
+    return secret.get_secret_value() if secret is not None else None
+
+
 def arq_redis_settings(settings: Settings, *, conn_retries: int) -> RedisSettings:
     """One place that turns app settings into arq Redis settings (API pool and worker)."""
     return RedisSettings(
         host=settings.redis.host,
         port=settings.redis.port,
         database=settings.redis.db,
+        password=_password(settings),
         conn_retries=conn_retries,
     )
 

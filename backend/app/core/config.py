@@ -90,10 +90,19 @@ class RedisSettings(BaseSettings):
     host: str = "redis"
     port: int = 6379
     db: int = 0
+    # Optional so a bare local Redis (and the test containers) still work. Compose
+    # always sets one. Never put it in `url`, which can end up in logs.
+    password: SecretStr | None = None
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _empty_password_is_none(cls, value: object) -> object:
+        return None if value == "" else value
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def url(self) -> str:
+        """Connection URL without credentials; pass `password` separately."""
         return f"redis://{self.host}:{self.port}/{self.db}"
 
 
