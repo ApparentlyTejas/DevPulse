@@ -151,6 +151,10 @@ markers = [
     "e2e: full-stack end-to-end",
     "realmodels: loads real models (opt-in, DEVPULSE_REAL_MODELS=1)",
 ]
+filterwarnings = [
+    # testcontainers' own use of its deprecated wait decorator; not ours to fix.
+    "ignore:The @wait_container_is_ready decorator is deprecated:DeprecationWarning",
+]
 
 [tool.coverage.run]
 source = ["app"]
