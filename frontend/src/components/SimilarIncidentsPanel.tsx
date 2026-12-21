@@ -9,10 +9,6 @@ export interface SimilarIncidentsPanelProps {
   incidentId: string;
 }
 
-// Scores at or above this read as a close match; anything else the backend
-// returned is still worth a look but gets the softer label.
-export const CLOSE_MATCH_SCORE = 0.75;
-
 // The endpoint 503s while the models warm up and 429s on the per-org rate
 // limit. Both are expected, so they get their own copy rather than the
 // generic failure message (which is the only one with a Retry button).
@@ -84,9 +80,6 @@ export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPan
             </Link>
             <span className="font-mono text-xs text-ink/60">{incident.incident_status}</span>
             <span className="font-mono text-xs text-ink/60">{incident.created_at.slice(0, 10)}</span>
-            <span className="text-xs text-ink/60">
-              {incident.score >= CLOSE_MATCH_SCORE ? "Close match" : "Possible match"}
-            </span>
           </li>
         ))}
       </ul>

@@ -61,16 +61,18 @@ describe("SimilarIncidentsPanel", () => {
     expect(screen.getByRole("heading", { name: "Similar incidents" })).toBeTruthy();
   });
 
-  test("labels high scores Close match and others Possible match", async () => {
+  test("shows matches in the order returned, with no relevance label or raw score", async () => {
     vi.mocked(listSimilarIncidents).mockResolvedValue([
-      makeSimilar({ id: "inc-2", score: 0.9 }),
-      makeSimilar({ id: "inc-3", title: "Cart timeouts", score: 0.4 }),
+      makeSimilar({ id: "inc-2", title: "Checkout 502 errors", score: 0.9 }),
+      makeSimilar({ id: "inc-3", title: "Cart timeouts", score: 0.6 }),
     ]);
 
     renderPanel();
 
-    expect(await screen.findByText("Close match")).toBeTruthy();
-    expect(screen.getByText("Possible match")).toBeTruthy();
+    const links = await screen.findAllByRole("link");
+    expect(links.map((l) => l.textContent)).toEqual(["Checkout 502 errors", "Cart timeouts"]);
+    expect(screen.queryByText(/match/i)).toBeNull();
+    expect(screen.queryByText(/0\.9|0\.6|90%|60%/)).toBeNull();
   });
 
   test("shows the empty message when there are no matches", async () => {
