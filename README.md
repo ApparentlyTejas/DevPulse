@@ -136,6 +136,8 @@ make logs                  # tail container logs
 make down                  # stop everything
 ```
 
+Postgres and Redis are published on localhost only, so `psql` and `redis-cli` work from your machine but not from the network. Redis needs the password from `REDIS_PASSWORD` (`devpulse` in `.env.example`), and `make redis-cli` supplies it for you. With `APP_ENV=prod` the app refuses to start unless both the Redis and Postgres passwords are strong.
+
 Tests, lint, and type-check:
 
 ```bash
