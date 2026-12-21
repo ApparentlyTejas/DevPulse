@@ -70,8 +70,7 @@ Recall@3 on the 100-query set, with 95% confidence intervals.
 ## Consequences
 
 - Simpler pipeline: one model to download, verify and hold in memory, and no
-  lexical column to maintain on every incident write. The API and the worker
-  load the same embedder.
+  lexical column to maintain on every incident write.
 - The model is larger (1.12 GB) and slower per incident than mxbai, about 0.4 to
   0.8 s on a laptop CPU, which is why indexing needs the reconciler budget.
 - Scores are cosine similarity, so they are comparable across incidents but not
@@ -82,3 +81,12 @@ Recall@3 on the 100-query set, with 95% confidence intervals.
   0.70 precision.
 - The evaluation harness measures the shipped pipeline and asserts regression
   floors, and RESULTS.md stays as a dated record of how the model was chosen.
+- The API never embeds. An earlier version fell back to embedding the source
+  incident inside the request when it had no stored vector. That ran unbounded
+  on one executor thread while holding a pooled database connection, and it
+  meant every API process held the model, which cost 1.4 to 1.9 GB of RAM each.
+  Now only the worker loads the model. When an incident has no vector from the
+  configured model yet, the API queues an index job and answers 503 with
+  `Retry-After: 5`, the panel polls, and prompts go without context. The cost is
+  that a panel opened seconds after an incident is created briefly shows
+  "still being indexed".

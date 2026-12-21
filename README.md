@@ -178,17 +178,17 @@ How good is it? On a synthetic set of 100 incidents with known causes, the top 3
 Resources to plan for:
 
 - The model download is about 1.1 GB, once.
-- Each process that loads the model (the API and the worker) peaks around 1.8 GB and settles around 1.4 GB, as measured in the Linux image.
+- Only the worker loads the model. It peaks around 1.8 GB and settles around 1.4 GB, as measured in the Linux image. The API needs no extra memory for it.
 - Embedding one incident takes about 0.4 to 0.8 s on a laptop CPU and about 2.6 s under Docker Desktop. Searching is fast because it reuses the stored vector (about 13 ms).
 
-Embedding happens in the background. The worker indexes an incident when it is created or edited, and a reconciler runs every 10 minutes to pick up anything missed. Each run stops starting new incidents after 240 seconds, which is roughly 300 to 600 incidents on a laptop and about 90 under Docker Desktop, capped at 1000. For a large backfill, or after changing the model, run `devpulse-reindex-embeddings`. The reconciler also treats vectors from a different model as stale and rebuilds them on its own, just more slowly.
+Embedding happens in the background, and never in the API. If you open the panel for an incident the worker has not indexed yet, the API asks the worker to do it and answers 503 with a `Retry-After` of 5 seconds. The panel shows "still being indexed" and checks again on its own for about two minutes, and the MCP tool passes the same message along. The worker indexes an incident when it is created or edited, and a reconciler runs every 10 minutes to pick up anything missed. Each run stops starting new incidents after 240 seconds, which is roughly 300 to 600 incidents on a laptop and about 90 under Docker Desktop, capped at 1000. For a large backfill, or after changing the model, run `devpulse-reindex-embeddings`. The reconciler also treats vectors from a different model as stale and rebuilds them on its own, just more slowly.
 
 ```bash
-docker compose run --rm api devpulse-download-models   # first start: fetch and verify the model files
+docker compose run --rm worker devpulse-download-models   # first start: fetch and verify the model files
 make up
 ```
 
-`devpulse-download-models` downloads the model into the shared cache volume and checks every file against a committed SHA-256 manifest. The API and worker check it again at load time and refuse to run on a mismatch. Docker Compose turns the feature on for both services. Outside Compose it is off until you set `EMBEDDINGS_ENABLED=true`. Settings, all with an `EMBEDDINGS_` prefix: `ENABLED`, `CACHE_DIR`, `EMBED_MODEL`, `MIN_SCORE` (panel floor, default 0.55), `PROMPT_MIN_SCORE` (prompt floor, default 0.65, never below the panel floor), `RECONCILE_TIME_BUDGET_SECONDS`, `SIMILAR_RATE_LIMIT_PER_MINUTE`. See `.env.example`.
+`devpulse-download-models` downloads the model into the shared cache volume and checks every file against a committed SHA-256 manifest. The worker checks it again at load time. On a mismatch, or if the model can't be loaded at all, the worker refuses to start and exits with an error, so new incidents are not indexed (their panels keep saying "still being indexed") while the rest of the API keeps running. Compose restarts the worker, which covers a download that failed halfway, and a tampered cache keeps failing loudly. fastembed fetches the model's current upstream files and has no way to pin a revision, so if upstream changes them, a fresh deploy fails verification until you review the change and regenerate the manifest with `devpulse-download-models --write-manifest`. Docker Compose turns the feature on for both services. Outside Compose it is off until you set `EMBEDDINGS_ENABLED=true`. Settings, all with an `EMBEDDINGS_` prefix: `ENABLED`, `CACHE_DIR`, `EMBED_MODEL`, `MIN_SCORE` (panel floor, default 0.55), `PROMPT_MIN_SCORE` (prompt floor, default 0.65, never below the panel floor), `RECONCILE_TIME_BUDGET_SECONDS`, `SIMILAR_RATE_LIMIT_PER_MINUTE`. See `.env.example`.
 
 To rerun the evaluation (loads the real model, takes about a minute and a half, and needs Docker for the test database):
 

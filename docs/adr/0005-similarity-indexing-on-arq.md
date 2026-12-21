@@ -2,13 +2,14 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
-- **Note:** Superseded in part by [ADR-0006](0006-dense-only-similarity-retrieval.md): there is no reranker any more, so the worker and the API load the same single embedder.
+- **Note:** Superseded in part by [ADR-0006](0006-dense-only-similarity-retrieval.md): there is no reranker any more, and since the final review the API never loads the model at all, so the worker is the only process that embeds.
 
 ## Context
 
 Similar-incident retrieval needs an embedding row per incident. Computing an
-embedding takes tens to hundreds of milliseconds on CPU and needs a model in
-memory, so it cannot run in the request path. Two things have to happen:
+embedding takes about 0.4 to 0.8 s per incident on a laptop CPU (about 2.6 s
+under Docker Desktop) and needs a model in memory, so it cannot run in the
+request path. Two things have to happen:
 
 1. When an incident is created or edited, index it soon after (event-driven).
 2. If a job is lost (Redis flush, worker down, models still loading, a crash
@@ -28,14 +29,19 @@ arq for event-driven jobs.
 - **Retries.** arq only retries a job that raises `arq.Retry`. A job that is
   not ready (models still loading) retries after 30 seconds. An unexpected
   error retries with a growing delay and fails for good after `max_tries = 5`.
+  A runtime that failed to load is final, so it gets a distinct `model_failed`
+  outcome that is logged as an error and not retried.
 - **The reconciler is an arq cron, not APScheduler.** `reconcile_job` runs every
   10 minutes with `unique=True`, so several worker replicas never run it at the
   same time. We do not add a separate APScheduler container for it.
-- **The worker loads only the embedder.** Indexing needs vectors, not
-  reranking, so the worker builds its runtime with `with_reranker=False`. That
-  saves memory and startup time. The API process keeps the reranker for search.
-  Model loading is non-blocking at startup, so the worker accepts jobs at once
-  and early ones wait on `Retry`.
+- **Only the worker loads the model.** It builds the runtime in `on_startup`
+  and waits for it to be ready. If loading or verification fails it logs
+  `similarity.model_failed` and raises, so the process exits non-zero and the
+  container's restart policy tries again. A transient failure such as a dropped
+  download heals that way, while a tampered cache keeps failing, loudly. The API
+  never loads the model: when it needs an incident that has no vector yet, it
+  enqueues an index job (job id `index:{incident_id}:{version}`, so repeats
+  queue one job) and answers 503 until the worker has written it.
 
 ## Alternatives considered
 
@@ -52,11 +58,15 @@ arq for event-driven jobs.
 ## Consequences
 
 - One new process type, the arq worker (`app.workers.settings.WorkerSettings`).
-  It needs the same database and Redis settings as the API, and its own copy
-  of the embedder model.
+  It needs the same database and Redis settings as the API, plus the model
+  cache volume. The API needs neither the volume nor any extra memory for the
+  model.
 - The reconciler is the safety net: any incident with no embedding, an older
   one, or one from another model is re-indexed in bounded batches, so lost
-  jobs, early jobs, and model changes all heal within about 10 minutes.
+  jobs and early jobs heal on their own. A run is bounded by a time budget, which
+  covers roughly 90 incidents under Docker Desktop, so a backlog of 1,000
+  incidents takes about two hours to drain. After a model change or for a large
+  backfill, `devpulse-reindex-embeddings` is the bulk path.
 - If a job exhausts its retries while models are loading for a long time, the
   reconciler picks the incident up later. No job is the sole source of truth.
 - ADR-0003's split still holds for health checks and rollups. This ADR is a
