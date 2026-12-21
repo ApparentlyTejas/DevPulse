@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
+- **Note:** Superseded in part by [ADR-0006](0006-dense-only-similarity-retrieval.md): there is no reranker any more, so the worker and the API load the same single embedder.
 
 ## Context
 
