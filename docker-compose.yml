@@ -80,10 +80,9 @@ services:
       # inside the Compose network regardless of what's in .env.
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      # The API only enqueues index jobs and never loads the model, so it has no
+      # model cache and needs no extra memory for one.
       EMBEDDINGS_ENABLED: "true"
-      EMBEDDINGS_CACHE_DIR: /models
-    volumes:
-      - model-cache:/models
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -95,24 +94,30 @@ services:
       - devpulse
 
   # ---------------------------------------------------------------------------
-  # Background worker (arq): indexes incident embeddings and runs the
-  # reconciler. Shares the model cache volume with the API.
-  # First start: populate the cache with
-  #   docker compose run --rm api devpulse-download-models
+  # Background worker (arq): the only process that loads the embedding model.
+  # It indexes incidents and runs the reconciler. At startup it verifies the
+  # model files (downloading them into the model-cache volume on first start)
+  # and exits non-zero if that fails, so `restart: unless-stopped` retries.
+  # To avoid a slow first start, populate the cache beforehand with
+  #   docker compose run --rm worker devpulse-download-models
   # ---------------------------------------------------------------------------
   worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
     image: devpulse-backend:local
     container_name: devpulse-worker
     restart: unless-stopped
     command: ["arq", "app.workers.settings.WorkerSettings"]
     # The image healthcheck probes the API port, which the worker does not serve,
-    # so use arq's own check (it reads a Redis key the worker refreshes every 60s).
+    # so use arq's own check (it reads a Redis key the worker refreshes every 30s).
     healthcheck:
       test: ["CMD", "arq", "--check", "app.workers.settings.WorkerSettings"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 120s
+      # The first start may download the model (about 1.1 GB) before the worker is up.
+      start_period: 600s
     env_file:
       - .env
     environment:
