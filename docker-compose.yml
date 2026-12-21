@@ -54,16 +54,19 @@ services:
     # The "devpulse" default matches POSTGRES_PASSWORD and is for local use only.
     # Production must set a strong REDIS_PASSWORD (16+ characters): the app refuses
     # to start with a missing or placeholder one when APP_ENV=prod.
+    # The password reaches redis-server as config on stdin, so it never appears on a
+    # command line (ps, /proc). `exec` makes redis-server PID 1, so it gets SIGTERM
+    # and shuts down cleanly; the image entrypoint still drops to the redis user.
+    # `$$` stops Compose interpolating; the shell reads the container's env var.
     command:
-      - redis-server
-      - --save
-      - "60"
-      - "1"
-      - --loglevel
-      - warning
-      - --requirepass
-      - ${REDIS_PASSWORD:-devpulse}
+      - sh
+      - -c
+      - |
+        exec docker-entrypoint.sh redis-server - --save 60 1 --loglevel warning <<EOF
+        requirepass $$REDIS_PASSWORD
+        EOF
     environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
       # redis-cli reads this, so the healthcheck and `make redis-cli` authenticate
       # without the password appearing on a command line.
       REDISCLI_AUTH: ${REDIS_PASSWORD:-devpulse}
