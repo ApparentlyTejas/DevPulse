@@ -12,6 +12,7 @@ import structlog
 from arq import Retry, create_pool
 from arq.connections import RedisSettings
 from arq.worker import Worker
+from arq.worker import func as arq_func
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -29,6 +30,7 @@ from app.workers.queue import (
     enqueue_index_safely,
     get_job_queue,
 )
+from app.workers.serialization import job_deserializer, job_serializer
 from app.workers.settings import WorkerSettings, index_incident_job, reconcile_job
 
 pytestmark = pytest.mark.integration
@@ -275,6 +277,72 @@ async def test_same_incident_version_queues_one_job_in_real_redis(redis_url: str
         await pool.aclose()
 
 
+def test_worker_settings_use_json_serialization() -> None:
+    assert WorkerSettings.job_serializer is job_serializer
+    assert WorkerSettings.job_deserializer is job_deserializer
+
+
+async def test_json_job_round_trips_through_real_redis_and_worker(redis_url: str) -> None:
+    ran: list[str] = []
+
+    async def canary(ctx: dict[str, Any], incident_id: str) -> dict[str, int | bool]:
+        ran.append(incident_id)
+        return {"found": 1, "ok": True}
+
+    settings = RedisSettings.from_dsn(redis_url)
+    pool = await create_pool(
+        settings, job_serializer=job_serializer, job_deserializer=job_deserializer
+    )
+    try:
+        job = await pool.enqueue_job("canary", "abc-123")
+        assert job is not None
+        worker = Worker(
+            functions=[arq_func(canary, name="canary")],
+            redis_settings=settings,
+            burst=True,
+            handle_signals=False,
+            job_serializer=job_serializer,
+            job_deserializer=job_deserializer,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+        assert ran == ["abc-123"]
+        assert await job.result(timeout=5) == {"found": 1, "ok": True}
+    finally:
+        await pool.aclose()
+
+
+async def test_pickled_job_is_rejected_and_never_executed(redis_url: str) -> None:
+    ran: list[str] = []
+
+    async def canary(ctx: dict[str, Any], incident_id: str) -> None:
+        ran.append(incident_id)
+
+    settings = RedisSettings.from_dsn(redis_url)
+    # An attacker with Redis access would write a pickled job (arq's default format).
+    attacker_pool = await create_pool(settings)
+    try:
+        await attacker_pool.enqueue_job("canary", "pwned")
+        worker = Worker(
+            functions=[arq_func(canary, name="canary")],
+            redis_settings=settings,
+            burst=True,
+            handle_signals=False,
+            job_serializer=job_serializer,
+            job_deserializer=job_deserializer,
+        )
+        try:
+            await worker.async_run()
+        finally:
+            await worker.close()
+        assert ran == []
+        assert worker.jobs_failed == 1
+    finally:
+        await attacker_pool.aclose()
+
+
 def test_worker_settings_shape() -> None:
     assert WorkerSettings.max_tries == 5
     assert [f.__name__ for f in WorkerSettings.functions] == ["index_incident_job"]
@@ -311,7 +379,9 @@ async def test_real_arq_worker_indexes_enqueued_incident(
     assert await _hash(test_session_factory, incident_id) is None
 
     settings = RedisSettings.from_dsn(redis_url)
-    pool = await create_pool(settings)
+    pool = await create_pool(
+        settings, job_serializer=job_serializer, job_deserializer=job_deserializer
+    )
     try:
         await ArqJobQueue(pool).enqueue_index(UUID(incident_id))
         worker = Worker(
@@ -321,6 +391,8 @@ async def test_real_arq_worker_indexes_enqueued_incident(
             max_tries=5,
             ctx={"session_factory": test_session_factory},
             handle_signals=False,
+            job_serializer=job_serializer,
+            job_deserializer=job_deserializer,
         )
         try:
             await worker.async_run()

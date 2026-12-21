@@ -16,6 +16,7 @@ from app.db.session import build_sessionmaker
 from app.modules.similarity.indexing import IndexOutcome, index_incident, reconcile
 from app.modules.similarity.runtime import build_fastembed_runtime, get_runtime, set_runtime
 from app.workers.queue import arq_redis_settings
+from app.workers.serialization import job_deserializer, job_serializer
 
 logger = get_logger(__name__)
 
@@ -120,5 +121,8 @@ class WorkerSettings:
     # `arq --check` (compose healthcheck) reads this key; refresh well inside its TTL.
     health_check_interval = 30
     redis_settings = _redis_settings()
+    # JSON instead of arq's default pickle, so a forged job cannot run code here.
+    job_serializer = staticmethod(job_serializer)
+    job_deserializer = staticmethod(job_deserializer)
     on_startup = startup
     on_shutdown = shutdown

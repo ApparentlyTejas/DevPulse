@@ -23,6 +23,7 @@ from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
 from app.workers.queue import arq_redis_settings
+from app.workers.serialization import job_deserializer, job_serializer
 
 logger = get_logger(__name__)
 
@@ -76,7 +77,11 @@ def _build_lifespan(
         arq_pool = None
         if settings.embeddings.enabled:
             try:
-                arq_pool = await create_pool(arq_redis_settings(settings, conn_retries=0))
+                arq_pool = await create_pool(
+                    arq_redis_settings(settings, conn_retries=0),
+                    job_serializer=job_serializer,
+                    job_deserializer=job_deserializer,
+                )
                 app.state.arq_pool = arq_pool
             except Exception as exc:
                 # Indexing is best effort: the reconciler heals anything missed.
