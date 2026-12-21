@@ -26,9 +26,10 @@ arq for event-driven jobs.
   no-op, so redundant jobs cost almost nothing and the router does not try to
   detect what changed. Enqueue failures are logged and swallowed; they never
   fail the request.
-- **Retries.** arq only retries a job that raises `arq.Retry`. A job that is
-  not ready (models still loading) retries after 30 seconds. An unexpected
-  error retries with a growing delay and fails for good after `max_tries = 5`.
+- **Retries.** arq only retries a job that raises `arq.Retry`. The worker only
+  takes jobs once its model is ready, so a not-ready retry (after 30 seconds)
+  is a safety path rather than a normal one. An unexpected error retries with
+  a growing delay and fails for good after `max_tries = 5`.
   A runtime that failed to load is final, so it gets a distinct `model_failed`
   outcome that is logged as an error and not retried.
 - **The reconciler is an arq cron, not APScheduler.** `reconcile_job` runs every
@@ -67,8 +68,10 @@ arq for event-driven jobs.
   covers roughly 90 incidents under Docker Desktop, so a backlog of 1,000
   incidents takes about two hours to drain. After a model change or for a large
   backfill, `devpulse-reindex-embeddings` is the bulk path.
-- If a job exhausts its retries while models are loading for a long time, the
-  reconciler picks the incident up later. No job is the sole source of truth.
+- If a job fails for good, the reconciler picks the incident up later. The API
+  also will not re-queue the same incident version for about an hour, because
+  arq keeps a finished job's id that long, so the reconciler is the path that
+  heals it. No job is the sole source of truth.
 - ADR-0003's split still holds for health checks and rollups. This ADR is a
   narrow exception: a periodic task that lives next to the queue worker it
   repairs.
