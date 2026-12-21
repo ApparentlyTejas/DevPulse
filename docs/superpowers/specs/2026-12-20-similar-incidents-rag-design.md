@@ -266,3 +266,28 @@ Match quality is measured, published, and guarded:
 - Truncation details and excerpt extraction from postmortem markdown.
 - Panel placement within the existing detail page layout.
 - Whether the backfill command lives under `app/` or `scripts/`, as long as it's a `[project.scripts]` entry.
+
+## Amendment (2026-12-21): dense-only retrieval with an instruction-tuned embedder
+
+The evaluation (see `backend/evals/similarity/RESULTS.md`) overturned the retrieval design above. The owner chose to run a model bake-off and ship the measured best, with selection rules fixed before any data. Where this section conflicts with earlier sections, this section wins.
+
+What the measurements showed (100 queries, 95% cluster-bootstrap CIs):
+
+- The cross-encoder reranker hurt badly: hybrid plus rerank scored 0.192 recall@3 against 0.462 for dense only, at 4.8 s p50. All four rerankers fastembed supports, in three framings, stayed between 0.19 and 0.33. Cross-encoders score query-to-passage relevance, not "same root cause", and a cosine/rerank blend chose zero rerank weight under cross-validation.
+- Lexical fusion also hurt. Production RRF was 0.135 below dense only with the winning embedder (CI [-0.205, -0.067]), and no weighted variant beat dense only.
+- `Qwen/Qwen3-Embedding-0.6B-Q` (Apache-2.0, int8 ONNX, 1.12 GB, 1024 dimensions), with a task instruction on both sides, scored 0.622 recall@3 [0.525, 0.720]. That is +0.160 over mxbai [0.093, 0.225], the only embedder to clear the replacement rule within the RAM limit.
+- Embedding the service name lowered recall (-0.085, CI [-0.125, -0.042]), which confirms leaving it out.
+- Cosine separates relevant from irrelevant top-3 results only weakly (medians 0.645 vs 0.599). No threshold reaches precision 0.9 with useful coverage.
+
+Changes:
+
+- **Model.** The embedder is `Qwen/Qwen3-Embedding-0.6B-Q`. Its files come from the Hugging Face repo fastembed lists for it (`Qdrant/Qwen3-Embedding-0.6B-onnx`), so the cache path is resolved from fastembed's model description, not derived from the model name. The text embedded is `Instruct: Given an incident report, retrieve incident reports caused by the same underlying problem\nQuery: ` followed by the existing title-plus-description text (truncated to 2000 characters before the prefix). The instruction is part of the hashed text, so changing it triggers a reindex.
+- **Retrieval.** Dense only: exact pgvector cosine within the org, restricted to vectors produced by the configured model, top `top_k` (3). The score is cosine similarity. No lexical leg, no fusion, and no reranker. The reranker model, the `search_tsv` column and its GIN index, the `rerank_model`, `candidate_k` and `fused_k` settings, and the lexical and rerank code paths are removed. The migration is unreleased, so it is edited in place.
+- **Model changes.** Retrieval ignores vectors from any other model. The source incident's stored vector is used only when it came from the configured model, and otherwise it is computed fresh. The reconciler already treats a model mismatch as stale, so a model switch reindexes itself.
+- **Thresholds.** These are cosine floors, provisional until there is real data:
+  - `min_score` defaults to 0.55 for the panel, endpoint, and MCP tool. On the eval set it removes the weakest tail, and 94 of 100 queries still return results.
+  - `prompt_min_score` defaults to 0.65 for prompts. Precision there is about 0.70 and 57 of 100 queries get context.
+  - Both are configurable, and the validator still requires prompt >= panel. The prompt section already tells Claude that the incidents may not share a cause, and that framing stays.
+- **Panel.** Cosine can't back a "close match" claim (precision is not monotone in the score), so the panel drops the relevance label and shows matches in ranked order.
+- **Worker.** The reconciler has a time budget, so a run ends before arq's job timeout no matter how slow embedding is. Qwen takes about 0.4 to 0.8 s per incident on a laptop CPU.
+- **Evaluation.** The harness measures the shipped pipeline (dense only) and asserts regression floors. RESULTS.md keeps the bake-off tables as a dated model-selection record.
