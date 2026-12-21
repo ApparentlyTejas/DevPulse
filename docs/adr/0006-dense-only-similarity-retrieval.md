@@ -75,8 +75,7 @@ Recall@3 on the 100-query set, with 95% confidence intervals.
 - The model is larger (1.12 GB) and slower per incident than mxbai, about 0.4 to
   0.8 s on a laptop CPU, which is why indexing needs the reconciler budget.
 - Scores are cosine similarity, so they are comparable across incidents but not
-  calibrated probabilities. The panel hides them, and the MCP tool says higher
-  is closer.
+  calibrated probabilities. The panel hides them.
 - The 0.55 and 0.65 floors are tuned on a synthetic eval set. They should be
   revisited when real incident data exists. At the chosen floors, 94 of 100 eval
   queries return panel results, and prompts get context for 57 of 100 at about
