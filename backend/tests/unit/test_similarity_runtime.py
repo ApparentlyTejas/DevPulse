@@ -155,3 +155,20 @@ async def test_verify_failure_after_download_fails_and_never_constructs(
     assert rt.state is RuntimeState.FAILED
     assert calls == ["verify", "download", "verify"]
     rt.shutdown()
+
+
+def test_embedder_constructor_never_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fastembed
+
+    from app.modules.similarity.fastembed_models import FastembedEmbedder
+
+    seen: dict[str, object] = {}
+
+    class Recorder:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", Recorder)
+    FastembedEmbedder("e", "/cache")
+    assert seen["local_files_only"] is True
+    assert seen["cache_dir"] == "/cache"

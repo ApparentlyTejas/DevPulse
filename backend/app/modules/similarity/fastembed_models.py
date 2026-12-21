@@ -151,7 +151,11 @@ class FastembedEmbedder:
     def __init__(self, model_name: str, cache_dir: str) -> None:
         from fastembed import TextEmbedding
 
-        self._model: Any = TextEmbedding(model_name=model_name, cache_dir=cache_dir)
+        # The files were verified against the manifest just before this. local_files_only
+        # means fastembed can never fall back to fetching (and loading) unverified ones.
+        self._model: Any = TextEmbedding(
+            model_name=model_name, cache_dir=cache_dir, local_files_only=True
+        )
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [[float(x) for x in vec] for vec in self._model.embed(texts)]
