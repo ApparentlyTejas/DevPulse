@@ -26,9 +26,15 @@ function makeSimilar(overrides: Partial<SimilarIncident> = {}): SimilarIncident 
   };
 }
 
-function renderPanel() {
+// By default the client does not retry, so tests see each failure at once. Pass
+// `retry: true` to give the client a retry default, which is what the panel's own
+// retry policy has to override for 503.
+function renderPanel({ retry = false }: { retry?: boolean } = {}) {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      queries: retry ? { retry: 2, retryDelay: 0 } : { retry: false },
+      mutations: { retry: false },
+    },
   });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -83,14 +89,103 @@ describe("SimilarIncidentsPanel", () => {
     expect(await screen.findByText("No similar incidents found.")).toBeTruthy();
   });
 
-  test("shows the warming-up message on a 503", async () => {
-    vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "warming", 30));
+  test("says the incident is still being indexed on a 503", async () => {
+    vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 60));
 
     renderPanel();
 
     expect(
-      await screen.findByText("Similar incidents are still warming up. Check back in a minute."),
+      await screen.findByText(
+        "This incident is still being indexed. Matches will appear here shortly.",
+      ),
     ).toBeTruthy();
+    expect(screen.queryByText(/warming up/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  test("does not retry a 503 through the query client's retry policy", async () => {
+    // Retry-After of 60 s keeps the poll out of the way, so only retries could add calls.
+    vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 60));
+
+    renderPanel({ retry: true });
+
+    await screen.findByText(/still being indexed/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(listSimilarIncidents).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not retry a 429 either", async () => {
+    vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(429, "Rate limit", 42));
+
+    renderPanel({ retry: true });
+
+    await screen.findByText(/rate-limited/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(listSimilarIncidents).toHaveBeenCalledTimes(1);
+  });
+
+  test("polls after the Retry-After interval and shows results once indexed", async () => {
+    // 0.05 s keeps the test fast; the real header is 5.
+    vi.mocked(listSimilarIncidents).mockRejectedValueOnce(new ApiError(503, "indexing", 0.05));
+    vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar()]);
+
+    renderPanel({ retry: true });
+
+    expect(await screen.findByText(/still being indexed/)).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Checkout 502 errors" })).toBeTruthy();
+    expect(screen.queryByText(/still being indexed/)).toBeNull();
+    expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+  });
+
+  test("polls every 5 seconds when the 503 carries no Retry-After", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing"));
+
+      renderPanel();
+      await screen.findByText(/still being indexed/);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("stops polling after about two minutes and says to try again later", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 60));
+
+      renderPanel();
+      await screen.findByText(/still being indexed/);
+
+      await vi.advanceTimersByTimeAsync(60_500);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+
+      expect(
+        await screen.findByText("This incident is taking a while to index. Try again later."),
+      ).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("shows severity as text next to the hidden dot", async () => {
+    vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar({ severity: "sev1" })]);
+
+    renderPanel();
+
+    const label = await screen.findByText("sev1");
+    expect(label.className).toContain("font-mono");
+    const dot = label.parentElement?.querySelector('[aria-hidden="true"]');
+    expect(dot).not.toBeNull();
   });
 
   test("shows the Retry-After-aware message on a 429", async () => {
@@ -118,10 +213,13 @@ describe("SimilarIncidentsPanel", () => {
   });
 
   test("shows an error with a retry button on other failures, and retry refetches", async () => {
-    vi.mocked(listSimilarIncidents).mockRejectedValueOnce(new ApiError(500, "boom"));
+    // The panel retries a 5xx twice before surfacing it, so fail all three attempts.
+    for (let i = 0; i < 3; i++) {
+      vi.mocked(listSimilarIncidents).mockRejectedValueOnce(new ApiError(500, "boom"));
+    }
     vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar()]);
 
-    renderPanel();
+    renderPanel({ retry: true });
 
     expect(await screen.findByText("Couldn't load similar incidents.")).toBeTruthy();
 
@@ -129,6 +227,6 @@ describe("SimilarIncidentsPanel", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(screen.getByRole("link", { name: "Checkout 502 errors" })).toBeTruthy());
-    expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+    expect(listSimilarIncidents).toHaveBeenCalledTimes(4);
   });
 });

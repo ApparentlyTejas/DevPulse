@@ -5,11 +5,11 @@
  *
  * Like `ai.ts`, this returns a bare `SimilarIncident[]`, not the `Page`
  * envelope. An empty array means no match cleared the threshold (or the
- * models failed to load; the backend degrades to `[]` rather than erroring).
+ * feature is off; the backend degrades to `[]` rather than erroring).
  *
- * The endpoint can 429 (per-org similarity rate limit) or 503 (models are
- * still warming up after a restart). Both carry `Retry-After`; callers should
- * inspect the thrown `ApiError`'s `status` and `retryAfterSeconds`.
+ * The endpoint can 429 (per-org similarity rate limit) or 503 (this incident
+ * is still being indexed by the worker). Both carry `Retry-After`; callers
+ * should inspect the thrown `ApiError`'s `status` and `retryAfterSeconds`.
  */
 
 import { apiRequest } from "./client";
