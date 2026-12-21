@@ -291,3 +291,18 @@ Changes:
 - **Panel.** Cosine can't back a "close match" claim (precision is not monotone in the score), so the panel drops the relevance label and shows matches in ranked order.
 - **Worker.** The reconciler has a time budget, so a run ends before arq's job timeout no matter how slow embedding is. Qwen takes about 0.4 to 0.8 s per incident on a laptop CPU.
 - **Evaluation.** The harness measures the shipped pipeline (dense only) and asserts regression floors. RESULTS.md keeps the bake-off tables as a dated model-selection record.
+
+### Amendment addendum (2026-12-21, after the final review): the API never embeds
+
+The final whole-branch review found that the API's fallback embedding, used when the source incident has no current vector, was unbounded. It ran on one executor thread with no timeout while holding a pooled DB connection. That alone cost each API process 1.4 to 1.9 GB of RAM. Every normal lookup uses the stored vector, so:
+
+- **The API does not load the model.** The lifespan no longer builds the runtime, and the api container no longer mounts the model volume. Only the worker loads and verifies the model.
+- **When the source incident has no current-model vector,** the API enqueues an index job. The job id is de-duplicated on incident id and version.
+  - The endpoint and the MCP tool get 503 with `Retry-After: 5` and the message "This incident is still being indexed."
+  - Prompts skip the similar-incidents section. Triage is never automatic on create, so this rarely matters.
+  - When the feature is disabled, behavior is unchanged.
+- **The panel** treats 503 as a waiting state. It does not retry through the global retry policy. Instead it refetches after the Retry-After interval, so a new incident's matches appear on their own.
+- **`/readyz`** reports similarity as `enabled` or `disabled`. It no longer reports a model load state, because the API has none.
+- **Worker:**
+  - The worker loads the model at startup and exits with an error if loading or verification fails. Docker's restart policy then retries, which covers transient download failures. A tampered cache keeps failing, which is loud and fails closed.
+  - The fastembed constructor gets `local_files_only=True` after verification, so it can never fall back to an unverified download.
