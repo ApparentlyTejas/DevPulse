@@ -1,4 +1,4 @@
-"""add incident embeddings and incident full-text search
+"""add incident embeddings and incident versioning
 
 Revision ID: d4e5f6a7b8c9
 Revises: c3d4e5f6a7b8
@@ -11,7 +11,6 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 from pgvector.sqlalchemy import Vector
-from sqlalchemy.dialects import postgresql
 
 revision: str = "d4e5f6a7b8c9"
 down_revision: str | None = "c3d4e5f6a7b8"
@@ -25,25 +24,6 @@ def upgrade() -> None:
     op.add_column(
         "incidents",
         sa.Column("version", sa.Integer(), server_default=sa.text("1"), nullable=False),
-    )
-    op.add_column(
-        "incidents",
-        sa.Column(
-            "search_tsv",
-            postgresql.TSVECTOR(),
-            sa.Computed(
-                "to_tsvector('english', title || ' ' || coalesce(description, ''))",
-                persisted=True,
-            ),
-            nullable=True,
-        ),
-    )
-    op.create_index(
-        "ix_incidents_search_tsv",
-        "incidents",
-        ["search_tsv"],
-        unique=False,
-        postgresql_using="gin",
     )
 
     op.create_table(
@@ -88,6 +68,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_incident_embeddings_org_id", table_name="incident_embeddings")
     op.drop_table("incident_embeddings")
-    op.drop_index("ix_incidents_search_tsv", table_name="incidents", postgresql_using="gin")
-    op.drop_column("incidents", "search_tsv")
     op.drop_column("incidents", "version")

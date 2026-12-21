@@ -1,16 +1,22 @@
-"""Schema tests for incident embeddings and incident full-text search."""
+"""Schema tests for incident embeddings and the incident version column."""
 
 from __future__ import annotations
 
+import asyncio
+from uuid import uuid4
+
 import pytest
-from httpx import AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.pool import NullPool
+from testcontainers.postgres import PostgresContainer
+
+from alembic import command
+from alembic.config import Config
 
 pytestmark = pytest.mark.integration
 
-AUTH = "/api/v1/auth"
-ORGS = "/api/v1/organizations"
+PREVIOUS_REVISION = "c3d4e5f6a7b8"
 
 
 async def test_vector_extension_and_embeddings_table_exist(db_engine: AsyncEngine) -> None:
@@ -26,28 +32,72 @@ async def test_vector_extension_and_embeddings_table_exist(db_engine: AsyncEngin
         assert col.scalar() == "vector"
 
 
-async def test_incident_search_tsv_is_generated(
-    client: AsyncClient, db_engine: AsyncEngine
-) -> None:
-    reg = await client.post(
-        AUTH + "/register", json={"email": "tsv@example.com", "password": "password99"}
-    )
-    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-    org = await client.post(ORGS, json={"name": "Org", "slug": "tsv-org"}, headers=hdrs)
-    org_id = org.json()["id"]
-    created = await client.post(
-        f"{ORGS}/{org_id}/incidents",
-        json={"title": "Checkout 502 errors", "severity": "sev2"},
-        headers=hdrs,
-    )
-    assert created.status_code == 201, created.text
-    incident_id = created.json()["id"]
-
+async def test_incidents_have_version_but_no_full_text_column(db_engine: AsyncEngine) -> None:
     async with db_engine.connect() as conn:
-        res = await conn.execute(
+        cols = await conn.execute(
             text(
-                "SELECT search_tsv @@ to_tsquery('simple', '502') " "FROM incidents WHERE id = :id"
-            ),
-            {"id": incident_id},
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'incidents'"
+            )
         )
-        assert res.scalar() is True
+        names = {row[0] for row in cols}
+        indexes = await conn.execute(
+            text("SELECT indexname FROM pg_indexes WHERE tablename = 'incidents'")
+        )
+        index_names = {row[0] for row in indexes}
+    assert "version" in names
+    assert "search_tsv" not in names
+    assert "ix_incidents_search_tsv" not in index_names
+
+
+async def test_migration_round_trips(pg_container: PostgresContainer) -> None:
+    """upgrade head, downgrade one revision, upgrade head again, on a scratch database."""
+    host = pg_container.get_container_host_ip()
+    port = pg_container.get_exposed_port(5432)
+    user, password = pg_container.username, pg_container.password
+    scratch = f"roundtrip_{uuid4().hex[:8]}"
+    base = f"postgresql+asyncpg://{user}:{password}@{host}:{port}"
+
+    admin = create_async_engine(f"{base}/{pg_container.dbname}", isolation_level="AUTOCOMMIT")
+    async with admin.connect() as conn:
+        await conn.execute(text(f'CREATE DATABASE "{scratch}"'))
+    await admin.dispose()
+
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", f"{base}/{scratch}")
+
+    def run(action: str, revision: str) -> None:
+        getattr(command, action)(cfg, revision)
+
+    probe = create_async_engine(f"{base}/{scratch}", poolclass=NullPool)
+
+    async def tables() -> set[str]:
+        async with probe.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            )
+            return {r[0] for r in rows}
+
+    async def incident_columns() -> set[str]:
+        async with probe.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'incidents'"
+                )
+            )
+            return {r[0] for r in rows}
+
+    try:
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, run, "upgrade", "head")
+        assert "incident_embeddings" in await tables()
+        assert "version" in await incident_columns()
+
+        await loop.run_in_executor(None, run, "downgrade", PREVIOUS_REVISION)
+        assert "incident_embeddings" not in await tables()
+        assert "version" not in await incident_columns()
+
+        await loop.run_in_executor(None, run, "upgrade", "head")
+        assert "incident_embeddings" in await tables()
+        assert "version" in await incident_columns()
+    finally:
+        await probe.dispose()
