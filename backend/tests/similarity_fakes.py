@@ -13,12 +13,9 @@ from app.core.config import EmbeddingSettings
 from app.modules.similarity.indexing import index_incident
 from app.modules.similarity.models import EMBEDDING_DIM
 from app.modules.similarity.runtime import SimilarityRuntime
+from app.modules.similarity.text import EMBED_INSTRUCTION
 
 _WORD = re.compile(r"\w+")
-
-
-def _words(text: str) -> set[str]:
-    return set(_WORD.findall(text.lower()))
 
 
 def _bucket(word: str) -> int:
@@ -27,11 +24,16 @@ def _bucket(word: str) -> int:
 
 
 class FakeEmbedder:
-    """Hashed bag of lowercase words, L2-normalized. Stable across processes."""
+    """Hashed bag of lowercase words, L2-normalized. Stable across processes.
+
+    The task instruction is stripped first: every text carries it, and its shared
+    words would otherwise push all fake cosines toward 1.
+    """
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
         for text in texts:
+            text = text.removeprefix(EMBED_INSTRUCTION)
             vec = [0.0] * EMBEDDING_DIM
             for word in _WORD.findall(text.lower()):
                 vec[_bucket(word)] += 1.0
@@ -40,21 +42,8 @@ class FakeEmbedder:
         return out
 
 
-class FakeReranker:
-    """Jaccard overlap of lowercase word sets, already in [0, 1]."""
-
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        q = _words(query)
-        scores: list[float] = []
-        for doc in documents:
-            d = _words(doc)
-            union = q | d
-            scores.append(len(q & d) / len(union) if union else 0.0)
-        return scores
-
-
-async def make_ready_runtime(*, with_reranker: bool = True) -> SimilarityRuntime:
-    runtime = SimilarityRuntime(lambda: (FakeEmbedder(), FakeReranker() if with_reranker else None))
+async def make_ready_runtime() -> SimilarityRuntime:
+    runtime = SimilarityRuntime(FakeEmbedder)
     runtime.start_loading()
     assert await runtime.wait_ready(10.0)
     return runtime

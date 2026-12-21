@@ -5,18 +5,16 @@ from __future__ import annotations
 import hashlib
 
 MAX_TEXT_CHARS = 2000
+EMBED_INSTRUCTION = (
+    "Instruct: Given an incident report, retrieve incident reports "
+    "caused by the same underlying problem\nQuery: "
+)
 
 
 def embedding_text(title: str, description: str | None) -> str:
-    """Title plus description, truncated to MAX_TEXT_CHARS."""
-    text = f"{title}\n\n{description}" if description else title
-    return text[:MAX_TEXT_CHARS]
-
-
-def rerank_text(title: str, description: str | None, service_name: str | None) -> str:
-    """Embedding text plus the current service name (not part of the embedding)."""
-    base = embedding_text(title, description)
-    return f"{base}\n\nService: {service_name}" if service_name else base
+    """The task instruction followed by title and description (body capped at MAX_TEXT_CHARS)."""
+    body = f"{title}\n\n{description}" if description else title
+    return EMBED_INSTRUCTION + body[:MAX_TEXT_CHARS]
 
 
 def content_hash(model: str, text: str) -> str:

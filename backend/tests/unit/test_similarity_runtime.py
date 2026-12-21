@@ -7,19 +7,18 @@ import pytest
 from app.modules.similarity.models import EMBEDDING_DIM
 from app.modules.similarity.runtime import (
     Embedder,
-    Reranker,
     RuntimeState,
     SimilarityNotReadyError,
     SimilarityRuntime,
     get_runtime,
     set_runtime,
 )
-from tests.similarity_fakes import FakeEmbedder, FakeReranker, make_ready_runtime
+from tests.similarity_fakes import FakeEmbedder, make_ready_runtime
 
 
-def _loader(with_reranker: bool = True):  # type: ignore[no-untyped-def]
-    def load() -> tuple[Embedder, Reranker | None]:
-        return FakeEmbedder(), FakeReranker() if with_reranker else None
+def _loader():  # type: ignore[no-untyped-def]
+    def load() -> Embedder:
+        return FakeEmbedder()
 
     return load
 
@@ -43,10 +42,10 @@ async def test_ready_after_loading_and_vector_dim() -> None:
 async def test_start_loading_is_idempotent() -> None:
     calls = 0
 
-    def load() -> tuple[Embedder, Reranker | None]:
+    def load() -> Embedder:
         nonlocal calls
         calls += 1
-        return FakeEmbedder(), None
+        return FakeEmbedder()
 
     rt = SimilarityRuntime(load)
     rt.start_loading()
@@ -57,7 +56,7 @@ async def test_start_loading_is_idempotent() -> None:
 
 
 async def test_load_failure_sets_failed() -> None:
-    def load() -> tuple[Embedder, Reranker | None]:
+    def load() -> Embedder:
         raise RuntimeError("boom")
 
     rt = SimilarityRuntime(load)
@@ -85,30 +84,11 @@ async def test_inference_runs_one_at_a_time() -> None:
                 active -= 1
             return [[0.0] for _ in texts]
 
-    rt = SimilarityRuntime(lambda: (Slow(), None))
+    rt = SimilarityRuntime(Slow)
     rt.start_loading()
     assert await rt.wait_ready(10.0)
     await asyncio.gather(*(rt.embed(["a"]) for _ in range(5)))
     assert peak == 1
-    rt.shutdown()
-
-
-async def test_rerank_without_reranker_raises() -> None:
-    rt = await make_ready_runtime(with_reranker=False)
-    assert rt.has_reranker is False
-    with pytest.raises(RuntimeError):
-        await rt.rerank("q", ["d"])
-    rt.shutdown()
-
-
-async def test_fake_reranker_ranks_related_higher() -> None:
-    rt = await make_ready_runtime()
-    assert rt.has_reranker is True
-    scores = await rt.rerank(
-        "database pool exhausted", ["database pool timeout", "css button color"]
-    )
-    assert scores[0] > scores[1]
-    assert all(0.0 <= s <= 1.0 for s in scores)
     rt.shutdown()
 
 
@@ -142,11 +122,9 @@ def _patch_loader(monkeypatch: pytest.MonkeyPatch, verify_ok_after_download: boo
             calls.append("construct")
 
     monkeypatch.setattr(fm, "download_embedder_files", fake_download)
-    monkeypatch.setattr(fm, "download_reranker_files", fake_download)
     monkeypatch.setattr(fm, "verify_model_files", fake_verify)
-    monkeypatch.setattr(fm, "load_manifest", lambda: {"e": {"f": "1"}, "r": {"f": "1"}})
+    monkeypatch.setattr(fm, "load_manifest", lambda: {"e": {"f": "1"}})
     monkeypatch.setattr(fm, "FastembedEmbedder", Stub)
-    monkeypatch.setattr(fm, "FastembedReranker", Stub)
     return calls
 
 
@@ -157,11 +135,10 @@ async def test_missing_files_are_downloaded_verified_then_constructed(
     from app.modules.similarity.runtime import build_fastembed_runtime
 
     calls = _patch_loader(monkeypatch, verify_ok_after_download=True)
-    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e", rerank_model="r"))
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e"))
     rt.start_loading()
     assert await rt.wait_ready(5)
-    one_model = ["verify", "download", "verify", "construct"]
-    assert calls == one_model + one_model
+    assert calls == ["verify", "download", "verify", "construct"]
     rt.shutdown()
 
 
@@ -172,7 +149,7 @@ async def test_verify_failure_after_download_fails_and_never_constructs(
     from app.modules.similarity.runtime import RuntimeState, build_fastembed_runtime
 
     calls = _patch_loader(monkeypatch, verify_ok_after_download=False)
-    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e", rerank_model="r"))
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e"))
     rt.start_loading()
     assert not await rt.wait_ready(5)
     assert rt.state is RuntimeState.FAILED

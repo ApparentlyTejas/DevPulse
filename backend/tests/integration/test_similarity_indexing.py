@@ -203,7 +203,9 @@ async def test_index_changed_title_rewrites_hash(
     second = await _get_row(test_session_factory, iid)
     assert second is not None
     assert second.content_hash != first.content_hash
-    assert second.content_hash == content_hash(settings.embed_model, "Database down")
+    assert second.content_hash == content_hash(
+        settings.embed_model, embedding_text("Database down", None)
+    )
 
 
 async def test_index_missing_incident_returns_missing(
@@ -220,7 +222,7 @@ async def test_index_disabled_and_not_ready_outcomes(
     iid = await _make_incident(test_session_factory, await _org_id(client))
     # No runtime installed.
     assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.DISABLED
-    loading = SimilarityRuntime(lambda: (None, None))  # type: ignore[arg-type,return-value]
+    loading = SimilarityRuntime(lambda: None)  # type: ignore[arg-type,return-value]
     try:
         outcome = await index_incident(test_session_factory, settings, iid, runtime=loading)
         assert outcome is IndexOutcome.NOT_READY
@@ -360,7 +362,7 @@ async def test_reconcile_stops_on_not_ready(
 ) -> None:
     org = await _org_id(client)
     await _make_incident(test_session_factory, org, "waiting")
-    loading = SimilarityRuntime(lambda: (None, None))  # type: ignore[arg-type,return-value]
+    loading = SimilarityRuntime(lambda: None)  # type: ignore[arg-type,return-value]
     try:
         result = await reconcile(test_session_factory, EmbeddingSettings(), runtime=loading)
     finally:
@@ -420,6 +422,8 @@ async def test_stale_read_cannot_overwrite_newer_embedding(
     assert late is IndexOutcome.UNCHANGED
     row = await _get_row(test_session_factory, iid)
     assert row is not None
-    assert row.content_hash == content_hash(settings.embed_model, "version B title")
+    assert row.content_hash == content_hash(
+        settings.embed_model, embedding_text("version B title", None)
+    )
     async with test_session_factory() as s:
         assert iid not in await find_stale_incident_ids(s, settings, 1000)

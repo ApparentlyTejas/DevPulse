@@ -1,1 +1,1 @@
-"""Similar-incident retrieval (embeddings, hybrid search, reranking)."""
+"""Similar-incident retrieval (embeddings and dense search)."""

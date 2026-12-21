@@ -20,6 +20,9 @@ from app.workers.queue import arq_redis_settings
 logger = get_logger(__name__)
 
 MAX_TRIES = 5
+INDEX_JOB_TIMEOUT_SECONDS = 120
+# Headroom over the reconciler's own time budget, so it always ends itself first.
+RECONCILE_TIMEOUT_MARGIN_SECONDS = 60
 NOT_READY_DEFER_SECONDS = 30
 ERROR_DEFER_SECONDS = 15
 
@@ -48,9 +51,13 @@ async def index_incident_job(ctx: dict[str, Any], incident_id: str) -> str:
     return outcome.value
 
 
-async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int]:
+async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int | bool]:
     result = await reconcile(_factory(ctx), _embedding_settings(ctx))
-    return {"found": result.found, "written": result.written}
+    return {
+        "found": result.found,
+        "written": result.written,
+        "budget_stopped": result.budget_stopped,
+    }
 
 
 async def startup(ctx: dict[str, Any]) -> None:
@@ -60,7 +67,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["session_factory"] = build_sessionmaker(engine)
     ctx["embedding_settings"] = settings.embeddings
     if settings.embeddings.enabled:
-        runtime = build_fastembed_runtime(settings.embeddings, with_reranker=False)
+        runtime = build_fastembed_runtime(settings.embeddings)
         set_runtime(runtime)
         runtime.start_loading()  # non-blocking; early jobs Retry until it is ready
     logger.info("worker.startup", embeddings_enabled=settings.embeddings.enabled)
@@ -83,8 +90,17 @@ def _redis_settings() -> RedisSettings:
 
 class WorkerSettings:
     functions = [index_incident_job]  # noqa: RUF012
-    cron_jobs = [cron(reconcile_job, minute=set(range(0, 60, 10)), unique=True)]  # noqa: RUF012
+    cron_jobs = [  # noqa: RUF012
+        cron(
+            reconcile_job,
+            minute=set(range(0, 60, 10)),
+            unique=True,
+            timeout=get_settings().embeddings.reconcile_time_budget_seconds
+            + RECONCILE_TIMEOUT_MARGIN_SECONDS,
+        )
+    ]
     max_tries = MAX_TRIES
+    job_timeout = INDEX_JOB_TIMEOUT_SECONDS
     # `arq --check` (compose healthcheck) reads this key; refresh well inside its TTL.
     health_check_interval = 60
     redis_settings = _redis_settings()

@@ -11,7 +11,7 @@ from app.modules.similarity import fastembed_models as fm
 from app.modules.similarity.indexing import ReconcileResult
 
 EMBED = "org/embed"
-RERANK = "org/rerank"
+_ENTRY = {"model": EMBED, "sources": {"hf": EMBED}}
 
 
 def _make_snapshot(cache: Path, name: str, content: bytes) -> None:
@@ -27,23 +27,21 @@ def _make_snapshot(cache: Path, name: str, content: bytes) -> None:
 def env(tmp_path: Path, monkeypatch: Any) -> Path:
     cache = tmp_path / "cache"
     _make_snapshot(cache, EMBED, b"embed-bytes")
-    _make_snapshot(cache, RERANK, b"rerank-bytes")
     manifest = tmp_path / "model_manifest.json"
     manifest.write_text("{}")
     monkeypatch.setattr(fm, "_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(fm, "_supported_models", lambda: [_ENTRY])
     monkeypatch.setenv("EMBEDDINGS_CACHE_DIR", str(cache))
     monkeypatch.setenv("EMBEDDINGS_EMBED_MODEL", EMBED)
-    monkeypatch.setenv("EMBEDDINGS_RERANK_MODEL", RERANK)
 
     monkeypatch.setattr(cli, "download_embedder_files", lambda *a: None)
-    monkeypatch.setattr(cli, "download_reranker_files", lambda *a: None)
     return manifest
 
 
 def test_download_with_manifest_flag_writes_hashes(env: Path) -> None:
     assert cli.download_models_main(["--write-manifest"]) == 0
     written = json.loads(env.read_text())
-    assert set(written) == {EMBED, RERANK}
+    assert set(written) == {EMBED}
     assert list(written[EMBED]) == ["model.onnx"]
     assert len(written[EMBED]["model.onnx"]) == 64
 

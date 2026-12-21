@@ -128,13 +128,17 @@ async def test_prompt_uses_stricter_threshold(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch, similarity_runtime: SimilarityRuntime
 ) -> None:
     org_id, hdrs = await _org(client)
-    await _incident(client, org_id, hdrs, "redis timeout cache eviction storm outage")
+    await _incident(
+        client, org_id, hdrs, "redis timeout cache eviction storm outage during peak traffic"
+    )
     source = await _incident(client, org_id, hdrs, "redis timeout cache")
     prompts = _capture_prompts(monkeypatch, _ToolBlock())
 
-    # Jaccard overlap is 3/6 = 0.5: above the panel threshold, below the prompt one.
+    # Fake cosine is 3/sqrt(3*8) = 0.61: above the panel floor (0.55), below the prompt one (0.65).
     panel = await client.get(f"{ORGS}/{org_id}/incidents/{source}/similar", headers=hdrs)
-    assert [m["title"] for m in panel.json()] == ["redis timeout cache eviction storm outage"]
+    assert [m["title"] for m in panel.json()] == [
+        "redis timeout cache eviction storm outage during peak traffic"
+    ]
 
     assert await _triage(client, org_id, hdrs, source) == 201
     assert _MARKER not in prompts[0]

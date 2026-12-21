@@ -15,6 +15,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import get_settings
 from app.main import create_app
 from app.modules.similarity.indexing import IndexOutcome
 from app.modules.similarity.models import IncidentEmbedding
@@ -208,15 +209,23 @@ async def test_reconcile_job_reports_counts(
     )
     assert resp.status_code == 201
     out = await reconcile_job({"session_factory": test_session_factory})
-    assert set(out) == {"found", "written"}
+    assert set(out) == {"found", "written", "budget_stopped"}
 
 
 def test_worker_settings_shape() -> None:
     assert WorkerSettings.max_tries == 5
     assert [f.__name__ for f in WorkerSettings.functions] == ["index_incident_job"]
+    assert WorkerSettings.job_timeout == 120
     (cron_job,) = WorkerSettings.cron_jobs
     assert cron_job.unique is True
     assert cron_job.minute == set(range(0, 60, 10))
+
+
+def test_reconcile_cron_timeout_exceeds_the_time_budget() -> None:
+    budget = get_settings().embeddings.reconcile_time_budget_seconds
+    (cron_job,) = WorkerSettings.cron_jobs
+    assert cron_job.timeout_s == budget + 60
+    assert cron_job.timeout_s > budget
 
 
 async def test_real_arq_worker_indexes_enqueued_incident(

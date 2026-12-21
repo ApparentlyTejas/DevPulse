@@ -29,12 +29,6 @@ class Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
-class Reranker(Protocol):
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        """Relevance in [0, 1] for each document, same order."""
-        ...
-
-
 class RuntimeState(StrEnum):
     LOADING = "loading"
     READY = "ready"
@@ -46,7 +40,7 @@ class SimilarityNotReadyError(RuntimeError):
 
 
 class SimilarityRuntime:
-    def __init__(self, load_models: Callable[[], tuple[Embedder, Reranker | None]]) -> None:
+    def __init__(self, load_models: Callable[[], Embedder]) -> None:
         self._load_models = load_models
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="similarity")
         self._lock = Lock()
@@ -54,15 +48,10 @@ class SimilarityRuntime:
         self._started = False
         self._settled = Event()
         self._embedder: Embedder | None = None
-        self._reranker: Reranker | None = None
 
     @property
     def state(self) -> RuntimeState:
         return self._state
-
-    @property
-    def has_reranker(self) -> bool:
-        return self._reranker is not None
 
     def start_loading(self) -> None:
         with self._lock:
@@ -80,7 +69,7 @@ class SimilarityRuntime:
     def _load_inner(self) -> None:
         start = time.perf_counter()
         try:
-            embedder, reranker = self._load_models()
+            embedder = self._load_models()
         except Exception as exc:
             self._state = RuntimeState.FAILED
             logger.error(
@@ -91,7 +80,6 @@ class SimilarityRuntime:
             )
             return
         self._embedder = embedder
-        self._reranker = reranker
         self._state = RuntimeState.READY
         logger.info(
             "similarity.models",
@@ -110,15 +98,6 @@ class SimilarityRuntime:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._executor, embedder.embed, texts)
 
-    async def rerank(self, query: str, documents: list[str]) -> list[float]:
-        if self._state is not RuntimeState.READY:
-            raise SimilarityNotReadyError("similarity models are not ready")
-        reranker = self._reranker
-        if reranker is None:
-            raise RuntimeError("this runtime has no reranker")
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, reranker.score, query, documents)
-
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
 
@@ -136,28 +115,17 @@ def set_runtime(rt: SimilarityRuntime | None) -> None:
     _runtime = rt
 
 
-def build_fastembed_runtime(
-    settings: EmbeddingSettings, *, with_reranker: bool = True
-) -> SimilarityRuntime:
+def build_fastembed_runtime(settings: EmbeddingSettings) -> SimilarityRuntime:
     from app.modules.similarity.fastembed_models import (
         FastembedEmbedder,
-        FastembedReranker,
         download_embedder_files,
-        download_reranker_files,
         ensure_verified,
         load_manifest,
     )
 
-    def load() -> tuple[Embedder, Reranker | None]:
+    def load() -> Embedder:
         manifest = load_manifest()
         ensure_verified(settings.cache_dir, settings.embed_model, manifest, download_embedder_files)
-        embedder = FastembedEmbedder(settings.embed_model, settings.cache_dir)
-        reranker: Reranker | None = None
-        if with_reranker:
-            ensure_verified(
-                settings.cache_dir, settings.rerank_model, manifest, download_reranker_files
-            )
-            reranker = FastembedReranker(settings.rerank_model, settings.cache_dir)
-        return embedder, reranker
+        return FastembedEmbedder(settings.embed_model, settings.cache_dir)
 
     return SimilarityRuntime(load)

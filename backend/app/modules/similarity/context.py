@@ -71,7 +71,7 @@ async def similar_context_for_prompt(
         # A SAVEPOINT keeps a database error here from aborting the caller's transaction.
         async with db.begin_nested():
             matches = await find_similar_for_incident(
-                db, settings, incident, min_score=settings.prompt_min_rerank_score
+                db, settings, incident, min_score=settings.prompt_min_score
             )
             resolved = [
                 m.incident for m in matches if m.incident.incident_status is IncidentStatus.RESOLVED

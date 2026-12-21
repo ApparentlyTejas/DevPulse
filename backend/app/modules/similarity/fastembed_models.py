@@ -1,9 +1,13 @@
 """fastembed adapters and SHA-256 verification of model files.
 
 fastembed (0.10.0) downloads ONNX models through huggingface_hub into the
-HF cache layout under the configured `cache_dir`:
+HF cache layout under the configured `cache_dir`. The directory is named after
+the Hugging Face repo fastembed fetches the model from, which can differ from
+the model's own name (Qwen/Qwen3-Embedding-0.6B-Q comes from
+Qdrant/Qwen3-Embedding-0.6B-onnx), so the repo is looked up in fastembed's
+public model list rather than derived:
 
-    <cache_dir>/models--<org>--<name>/
+    <cache_dir>/models--<repo org>--<repo name>/
         refs/main                      (revision hash, when present)
         blobs/<sha>                    (content-addressed file bodies)
         snapshots/<revision>/<repo path>   (symlinks into blobs/, e.g.
@@ -24,8 +28,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 _MANIFEST_PATH = Path(__file__).with_name("model_manifest.json")
 
 
@@ -33,8 +35,27 @@ class ModelVerificationError(RuntimeError):
     """Model files are absent from the manifest, missing, or differ from it."""
 
 
+def _supported_models() -> list[dict[str, Any]]:
+    from fastembed import TextEmbedding
+
+    return list(TextEmbedding.list_supported_models())
+
+
+def hf_repo_for(model_name: str) -> str:
+    """The Hugging Face repo fastembed downloads `model_name` from. Fails closed."""
+    for entry in _supported_models():
+        if entry.get("model") == model_name:
+            repo = (entry.get("sources") or {}).get("hf")
+            if not repo:
+                raise ModelVerificationError(
+                    f"{model_name} has no Hugging Face source in fastembed"
+                )
+            return str(repo)
+    raise ModelVerificationError(f"{model_name} is not a model fastembed supports")
+
+
 def _model_dir(cache_dir: str, model_name: str) -> Path:
-    return Path(cache_dir) / ("models--" + model_name.replace("/", "--"))
+    return Path(cache_dir) / ("models--" + hf_repo_for(model_name).replace("/", "--"))
 
 
 def _snapshot_dir(cache_dir: str, model_name: str) -> Path:
@@ -104,13 +125,6 @@ def download_embedder_files(model_name: str, cache_dir: str) -> None:
     TextEmbedding(model_name=model_name, cache_dir=cache_dir, lazy_load=True)
 
 
-def download_reranker_files(model_name: str, cache_dir: str) -> None:
-    """Fetch the reranker's files into `cache_dir` without creating an ONNX session."""
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-    TextCrossEncoder(model_name=model_name, cache_dir=cache_dir, lazy_load=True)
-
-
 def ensure_verified(
     cache_dir: str,
     model_name: str,
@@ -141,14 +155,3 @@ class FastembedEmbedder:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [[float(x) for x in vec] for vec in self._model.embed(texts)]
-
-
-class FastembedReranker:
-    def __init__(self, model_name: str, cache_dir: str) -> None:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-        self._model: Any = TextCrossEncoder(model_name=model_name, cache_dir=cache_dir)
-
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        logits = np.asarray(list(self._model.rerank(query, documents)), dtype=np.float64)
-        return [float(x) for x in 1.0 / (1.0 + np.exp(-logits))]

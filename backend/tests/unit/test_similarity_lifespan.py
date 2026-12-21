@@ -46,10 +46,10 @@ def _settings(enabled: bool) -> Settings:
 async def test_lifespan_starts_runtime_and_queue_when_enabled(monkeypatch: Any) -> None:
     fake = FakeRuntime()
     pool = FakePool()
-    built: list[bool] = []
+    built: list[object] = []
 
-    def fake_build(settings: Any, *, with_reranker: bool = True) -> FakeRuntime:
-        built.append(with_reranker)
+    def fake_build(settings: Any) -> FakeRuntime:
+        built.append(settings)
         return fake
 
     async def fake_create_pool(*args: Any, **kwargs: Any) -> FakePool:
@@ -63,7 +63,7 @@ async def test_lifespan_starts_runtime_and_queue_when_enabled(monkeypatch: Any) 
         assert get_runtime() is fake
         assert fake.started
         assert app.state.arq_pool is pool
-    assert built == [True]
+    assert len(built) == 1
     assert get_runtime() is None
     assert fake.shut_down
     assert pool.closed

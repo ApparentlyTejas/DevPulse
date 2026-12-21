@@ -12,7 +12,6 @@ from app.db.session import build_sessionmaker
 from app.modules.similarity.fastembed_models import (
     ModelVerificationError,
     download_embedder_files,
-    download_reranker_files,
     hash_model_files,
     load_manifest,
     verify_model_files,
@@ -23,7 +22,7 @@ from app.modules.similarity.runtime import build_fastembed_runtime
 
 
 def download_models_main(argv: list[str] | None = None) -> int:
-    """Download both models into `cache_dir`, then write or verify the manifest."""
+    """Download the model into `cache_dir`, then write or verify the manifest."""
     parser = argparse.ArgumentParser(prog="devpulse-download-models")
     parser.add_argument(
         "--write-manifest",
@@ -33,9 +32,8 @@ def download_models_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = EmbeddingSettings()
-    names = (settings.embed_model, settings.rerank_model)
+    names = (settings.embed_model,)
     download_embedder_files(settings.embed_model, settings.cache_dir)
-    download_reranker_files(settings.rerank_model, settings.cache_dir)
 
     try:
         if args.write_manifest:
@@ -59,7 +57,7 @@ async def _reindex() -> int:
     emb = settings.embeddings
     engine = create_engine(settings)
     session_factory = build_sessionmaker(engine)
-    runtime = build_fastembed_runtime(emb, with_reranker=False)
+    runtime = build_fastembed_runtime(emb)
     try:
         runtime.start_loading()
         if not await runtime.wait_ready(emb.ready_wait_seconds):

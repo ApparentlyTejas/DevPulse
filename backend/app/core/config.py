@@ -118,29 +118,27 @@ class AISettings(BaseSettings):
 
 
 class EmbeddingSettings(BaseSettings):
-    """Similar-incident retrieval (local embedding + reranker models)."""
+    """Similar-incident retrieval (a local embedding model, dense search only)."""
 
     model_config = SettingsConfigDict(env_prefix="EMBEDDINGS_", extra="ignore")
 
     enabled: bool = False
-    embed_model: str = "mixedbread-ai/mxbai-embed-large-v1"
-    rerank_model: str = "BAAI/bge-reranker-base"
+    embed_model: str = "Qwen/Qwen3-Embedding-0.6B-Q"
     cache_dir: str = ".model-cache"
-    candidate_k: int = 20
-    fused_k: int = 30
     top_k: int = 3
-    # Provisional until the evaluation task calibrates them.
-    min_rerank_score: float = 0.35
-    prompt_min_rerank_score: float = 0.6
+    # Cosine similarity floors in [-1, 1]. Provisional until there is real data.
+    min_score: float = Field(default=0.55, ge=-1.0, le=1.0)
+    prompt_min_score: float = Field(default=0.65, ge=-1.0, le=1.0)
     similar_rate_limit_per_minute: int = 60
     ready_wait_seconds: float = 600.0
     reconcile_batch_size: int = 100
     reconcile_max_per_run: int = 1000
+    reconcile_time_budget_seconds: int = Field(default=240, gt=0)
 
     @model_validator(mode="after")
     def _prompt_threshold_not_below_panel(self) -> EmbeddingSettings:
-        if self.prompt_min_rerank_score < self.min_rerank_score:
-            raise ValueError("prompt_min_rerank_score must be >= min_rerank_score")
+        if self.prompt_min_score < self.min_score:
+            raise ValueError("prompt_min_score must be >= min_score")
         return self
 
 
