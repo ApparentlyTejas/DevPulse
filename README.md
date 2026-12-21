@@ -167,6 +167,38 @@ DEVPULSE_MCP_ORG_ID=<the org to scope every call to> \
 uv run devpulse-mcp
 ```
 
+## Similar incidents
+
+Open an incident and DevPulse shows the three past incidents in your org that look most like it. Three things use the same lookup: the panel on the incident page, `GET /organizations/{org_id}/incidents/{incident_id}/similar`, and a `find_similar_incidents` tool on the MCP server. Triage and postmortem prompts also get a short, clearly labeled section with close matches. The prompt tells Claude that matches may not share a cause, and a match only reaches a prompt if it clears a stricter floor than the panel does.
+
+It runs on your machine and costs nothing per query. The embedder is [`Qwen/Qwen3-Embedding-0.6B-Q`](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) (Apache-2.0, int8 ONNX) run through fastembed 0.10.0, and the vectors live in pgvector. Search is a plain cosine lookup within the org. There is no lexical leg and no reranker, because both made results worse (see below).
+
+How good is it? On a synthetic set of 100 incidents with known causes, the top 3 contains on average 62% of the other incidents with the same cause (recall@3 0.622, 95% CI 0.525 to 0.718), and at least one of them for 84 of 100 queries. The original design (hybrid search plus a cross-encoder reranker) scored 0.192 on the same set, and the first embedder alone scored 0.462. Cosine scores separate right from wrong matches only weakly, so the panel shows matches in ranked order with no confidence label. Full tables are in [RESULTS.md](backend/evals/similarity/RESULTS.md), the bake-off that picked the model is in [MODEL_SELECTION.md](backend/evals/similarity/MODEL_SELECTION.md), and the decision is in [ADR 0006](docs/adr/0006-dense-only-similarity-retrieval.md). The thresholds were tuned on synthetic data, so revisit them once you have real incidents.
+
+Resources to plan for:
+
+- The model download is about 1.1 GB, once.
+- Each process that loads the model (the API and the worker) peaks around 1.8 GB and settles around 1.4 GB, as measured in the Linux image.
+- Embedding one incident takes about 0.4 to 0.8 s on a laptop CPU and about 2.6 s under Docker Desktop. Searching is fast because it reuses the stored vector (about 13 ms).
+
+Embedding happens in the background. The worker indexes an incident when it is created or edited, and a reconciler runs every 10 minutes to pick up anything missed. Each run stops starting new incidents after 240 seconds, which is roughly 300 to 600 incidents on a laptop and about 90 under Docker Desktop, capped at 1000. For a large backfill, or after changing the model, run `devpulse-reindex-embeddings`. The reconciler also treats vectors from a different model as stale and rebuilds them on its own, just more slowly.
+
+```bash
+docker compose run --rm api devpulse-download-models   # first start: fetch and verify the model files
+make up
+```
+
+`devpulse-download-models` downloads the model into the shared cache volume and checks every file against a committed SHA-256 manifest. The API and worker check it again at load time and refuse to run on a mismatch. Docker Compose turns the feature on for both services. Outside Compose it is off until you set `EMBEDDINGS_ENABLED=true`. Settings, all with an `EMBEDDINGS_` prefix: `ENABLED`, `CACHE_DIR`, `EMBED_MODEL`, `MIN_SCORE` (panel floor, default 0.55), `PROMPT_MIN_SCORE` (prompt floor, default 0.65, never below the panel floor), `RECONCILE_TIME_BUDGET_SECONDS`, `SIMILAR_RATE_LIMIT_PER_MINUTE`. See `.env.example`.
+
+To rerun the evaluation (loads the real model, takes about a minute and a half, and needs Docker for the test database):
+
+```bash
+cd backend
+DEVPULSE_REAL_MODELS=1 uv run pytest tests/realmodels -v -s
+```
+
+This rewrites `backend/evals/similarity/RESULTS.md` and fails if recall@3 or MRR@10 drops below the committed floors.
+
 ## Benchmarks
 
 Reproducible locally with `backend/scripts/run_bench.sh` (seeds an org with 200 incidents, then runs [ApacheBench](https://httpd.apache.org/docs/2.4/programs/ab.html) against three endpoints that exercise different layers of the stack). Measured against the `make up` Docker stack (API + Postgres + Redis, no external AI calls) on an Apple M1, 8 cores:
@@ -185,6 +217,7 @@ These numbers describe this machine and this seed, not a production SLA; rerun `
 
 - **Forcing structure out of an LLM, not parsing it out.** Both triage and postmortem generation use Anthropic's tool-call mechanism to force Claude into a fixed response shape (`summary`, `suggested_severity`, `confidence` for triage) instead of asking for JSON in a prompt and hoping. That removes an entire class of "the model added a markdown fence around its JSON" bugs that string-parsed LLM integrations tend to hit in production.
 - **An MCP server with no database of its own.** Rather than building a second data-access layer for MCP clients, `mcp_server/` is a thin stdio process that calls the real API over HTTP using a real access token. That one design choice means the authorization rules (who can see which org's incidents) only exist in one place, and the MCP surface can never drift out of sync with the REST API's behavior as the product grows.
+- **Picking the retrieval model by measurement.** The original design used hybrid search with a cross-encoder reranker. Before shipping it, a bake-off with selection rules written down in advance compared 11 embedders, every fusion variant, and 4 rerankers. The reranker lost by a wide margin (0.19 recall@3 against 0.46 for plain vector search), so the shipped pipeline is dense-only with a different embedder at 0.62.
 - **Treating the Claude API as a cost center, not just a feature.** The rate limiter, the explicit request timeout (overriding the SDK's 600-second default), and the retry count are all aimed at one failure mode that most AI side-projects never think about: a bug or an abusive client quietly running up real money against a paid API while holding database connections open. Those three pieces plus the prod secret guard are the difference between "AI demo" and "AI feature with a production incident budget."
 
 ## Project status
@@ -192,7 +225,7 @@ These numbers describe this machine and this seed, not a production SLA; rerun `
 | Phase | Area | Status |
 | --- | --- | --- |
 | Phase 1 | Core backend (auth through incidents) | Done |
-| Phase 2 | AI layer (Claude triage, MCP, RAG) | In progress: triage, postmortems, and the MCP server are shipped; RAG is next |
+| Phase 2 | AI layer (Claude triage, MCP, similar incidents) | Done: triage, postmortems, the MCP server, and similar-incident search are shipped |
 | Phase 3 | Frontend | Done: auth, org switching, services, incidents, alert rules/events, metrics, AI triage/postmortems, and org members are all shipped |
 | Phase 4 | Production infrastructure (AWS) | In progress: pagination, rate limiting, Claude timeouts/retries, and the prod secret guard are shipped; deployment and observability are next |
 | Phase 5 | Polish, docs, demo | Not started |

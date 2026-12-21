@@ -149,6 +149,7 @@ addopts = [
 markers = [
     "integration: requires Postgres/Redis (slower)",
     "e2e: full-stack end-to-end",
+    "realmodels: loads real models (opt-in, DEVPULSE_REAL_MODELS=1)",
 ]
 
 [tool.coverage.run]

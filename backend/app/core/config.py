@@ -127,7 +127,9 @@ class EmbeddingSettings(BaseSettings):
     cache_dir: str = ".model-cache"
     top_k: int = 3
     # Cosine similarity floors in [-1, 1]. Provisional until there is real data.
+    # min_score: panel floor, see evals/similarity/RESULTS.md for precision and coverage.
     min_score: float = Field(default=0.55, ge=-1.0, le=1.0)
+    # prompt_min_score: prompt floor, see evals/similarity/RESULTS.md.
     prompt_min_score: float = Field(default=0.65, ge=-1.0, le=1.0)
     similar_rate_limit_per_minute: int = 60
     ready_wait_seconds: float = 600.0
