@@ -29,8 +29,9 @@ services:
       # Init scripts only run on a fresh data volume.
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
-      # Expose to host so you can use `psql` / a GUI from your laptop.
-      - "5432:5432"
+      # Localhost only, for host tools such as psql or a GUI. Not reachable
+      # from other machines on the network.
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/docker/postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
@@ -52,7 +53,8 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
     ports:
-      - "6379:6379"
+      # Localhost only, for host tools such as redis-cli (it needs the password).
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
