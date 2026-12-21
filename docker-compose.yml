@@ -51,7 +51,9 @@ services:
     image: redis:7-alpine
     container_name: devpulse-redis
     restart: unless-stopped
-    # Password defaults to "devpulse" like Postgres does; set REDIS_PASSWORD in .env.
+    # The "devpulse" default matches POSTGRES_PASSWORD and is for local use only.
+    # Production must set a strong REDIS_PASSWORD (16+ characters): the app refuses
+    # to start with a missing or placeholder one when APP_ENV=prod.
     command:
       - redis-server
       - --save

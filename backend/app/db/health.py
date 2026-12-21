@@ -37,6 +37,17 @@ async def check_database(engine: AsyncEngine) -> CheckResult:
         return {"status": "error", "detail": str(exc)}
 
 
+def _redact_redis_password(client: aioredis.Redis, message: str) -> str:
+    """Strip the client's password from an error message (it feeds logs and /readyz)."""
+    try:
+        password = client.connection_pool.connection_kwargs.get("password")
+    except Exception:
+        return message
+    if isinstance(password, str) and password:
+        return message.replace(password, "***")
+    return message
+
+
 async def check_redis(client: aioredis.Redis) -> CheckResult:
     """PING the configured Redis."""
     try:
@@ -45,5 +56,6 @@ async def check_redis(client: aioredis.Redis) -> CheckResult:
             return {"status": "error", "detail": f"unexpected ping response: {pong!r}"}
         return {"status": "ok", "detail": None}
     except Exception as exc:
-        logger.warning("health.redis.failed", error=str(exc))
-        return {"status": "error", "detail": str(exc)}
+        detail = _redact_redis_password(client, str(exc))
+        logger.warning("health.redis.failed", error=detail)
+        return {"status": "error", "detail": detail}

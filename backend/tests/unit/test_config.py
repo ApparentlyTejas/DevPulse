@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from app.core.config import SecuritySettings, Settings
+from app.core.config import PostgresSettings, RedisSettings, SecuritySettings, Settings
 
 
 def test_default_secret_is_fine_outside_prod() -> None:
@@ -42,6 +42,9 @@ def test_short_secret_rejected_in_prod() -> None:
 def test_real_secret_accepted_in_prod() -> None:
     real_secret = "a" * 32
     settings = Settings(
-        app_env="prod", security=SecuritySettings(jwt_secret=SecretStr(real_secret))
+        app_env="prod",
+        security=SecuritySettings(jwt_secret=SecretStr(real_secret)),
+        postgres=PostgresSettings(password=SecretStr("p" * 20)),
+        redis=RedisSettings(password=SecretStr("r" * 20)),
     )
     assert settings.security.jwt_secret.get_secret_value() == real_secret

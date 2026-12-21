@@ -102,3 +102,13 @@ async def test_check_redis_connection_failure_is_error() -> None:
 
     assert result["status"] == "error"
     assert "Connection refused" in (result["detail"] or "")
+
+
+async def test_check_redis_error_never_contains_the_password() -> None:
+    client = AsyncMock()
+    client.connection_pool.connection_kwargs = {"password": "hunter2-hunter2"}
+    client.ping.side_effect = ConnectionError("AUTH failed for hunter2-hunter2")
+
+    result = await check_redis(client)
+
+    assert "hunter2-hunter2" not in (result["detail"] or "")

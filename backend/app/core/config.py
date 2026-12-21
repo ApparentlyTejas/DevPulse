@@ -210,6 +210,39 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _reject_weak_datastore_passwords_in_prod(self) -> Settings:
+        """Refuse to start in prod with a missing, placeholder or short Redis/Postgres password.
+
+        Compose defaults both to `devpulse` for local use. Outside prod a missing Redis
+        password is fine. The messages name the variable only, never its value.
+        """
+        if not self.is_production:
+            return self
+        if _weak_password(self.redis.password):
+            raise ValueError(
+                "REDIS_PASSWORD must be set to a random value of at least "
+                f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
+                "refusing to start with a missing or placeholder password."
+            )
+        if _weak_password(self.postgres.password):
+            raise ValueError(
+                "POSTGRES_PASSWORD must be set to a random value of at least "
+                f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
+                "refusing to start with a missing or placeholder password."
+            )
+        return self
+
+
+# Passwords that are public (defaults, docs) or too short to hold up if a port is exposed.
+_PLACEHOLDER_PASSWORDS = {"devpulse", "change-me", "change-me-to-a-long-random-string"}
+_MIN_DATASTORE_PASSWORD_LENGTH = 16
+
+
+def _weak_password(secret: SecretStr | None) -> bool:
+    value = secret.get_secret_value() if secret is not None else ""
+    return value.lower() in _PLACEHOLDER_PASSWORDS or len(value) < _MIN_DATASTORE_PASSWORD_LENGTH
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
