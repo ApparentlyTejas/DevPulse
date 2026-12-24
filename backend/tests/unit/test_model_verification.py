@@ -15,6 +15,7 @@ from app.modules.similarity.runtime import (
     RuntimeState,
     SimilarityRuntime,
 )
+from tests.similarity_fakes import make_snapshot
 
 MODEL = "org/some-model"
 FILES = {"onnx/model.onnx": b"weights", "tokenizer.json": b"{}"}
@@ -27,13 +28,10 @@ def _model_list(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _layout(tmp_path: Path) -> None:
-    snap = tmp_path / "models--org--some-model" / "snapshots" / "abc123"
-    for rel, data in FILES.items():
-        p = snap / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-    (tmp_path / "models--org--some-model" / "files_metadata.json").write_text("{}")
+def _layout(tmp_path: Path) -> Path:
+    snap = make_snapshot(tmp_path, MODEL, FILES, revision="abc123")
+    (snap.parent.parent / "files_metadata.json").write_text("{}")
+    return snap
 
 
 def _manifest() -> dict[str, dict[str, str]]:
@@ -51,24 +49,21 @@ def test_verify_passes_on_matching_manifest(tmp_path: Path) -> None:
 
 
 def test_verify_fails_on_tampered_file(tmp_path: Path) -> None:
-    _layout(tmp_path)
-    snap = tmp_path / "models--org--some-model" / "snapshots" / "abc123"
+    snap = _layout(tmp_path)
     (snap / "onnx" / "model.onnx").write_bytes(b"evil")
     with pytest.raises(ModelVerificationError):
         verify_model_files(str(tmp_path), MODEL, _manifest())
 
 
 def test_verify_fails_on_missing_file(tmp_path: Path) -> None:
-    _layout(tmp_path)
-    snap = tmp_path / "models--org--some-model" / "snapshots" / "abc123"
+    snap = _layout(tmp_path)
     (snap / "tokenizer.json").unlink()
     with pytest.raises(ModelVerificationError):
         verify_model_files(str(tmp_path), MODEL, _manifest())
 
 
 def test_verify_fails_on_unexpected_extra_file(tmp_path: Path) -> None:
-    _layout(tmp_path)
-    snap = tmp_path / "models--org--some-model" / "snapshots" / "abc123"
+    snap = _layout(tmp_path)
     (snap / "planted.onnx").write_bytes(b"x")
     with pytest.raises(ModelVerificationError):
         verify_model_files(str(tmp_path), MODEL, _manifest())
@@ -99,9 +94,7 @@ def test_cache_dir_follows_the_hf_repo_not_the_model_name(
         "_supported_models",
         lambda: [{"model": "vendor/model-Q", "sources": {"hf": "mirror/model-onnx"}}],
     )
-    snap = tmp_path / "models--mirror--model-onnx" / "snapshots" / "rev"
-    snap.mkdir(parents=True)
-    (snap / "m.onnx").write_bytes(b"w")
+    make_snapshot(tmp_path, "mirror/model-onnx", {"m.onnx": b"w"}, revision="rev")
     assert hf_repo_for("vendor/model-Q") == "mirror/model-onnx"
     assert set(hash_model_files(str(tmp_path), "vendor/model-Q")) == {"m.onnx"}
 

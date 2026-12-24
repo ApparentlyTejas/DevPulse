@@ -52,7 +52,7 @@ BOOTSTRAP_RESAMPLES = 2000
 BOOTSTRAP_SEED = 12345
 THRESHOLDS = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80]
 RANK_DEPTH = 10
-TOP_N = 3
+TOP_N = EmbeddingSettings().top_k
 
 Factory = async_sessionmaker[AsyncSession]
 Pair = tuple[float, bool]

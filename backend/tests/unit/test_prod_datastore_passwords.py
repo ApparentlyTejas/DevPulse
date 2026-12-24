@@ -6,17 +6,14 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import PostgresSettings, RedisSettings, Settings
+from tests.unit.conftest import STRONG_SECRET as STRONG
+from tests.unit.conftest import prod_settings
 
-STRONG = "q7Zk2mXv9LpR4tWb8NcY"  # 20 chars
-JWT = "j" * 40
 
-
-def _prod(**env: str) -> Settings:
-    return Settings(
-        app_env="prod",
-        security={"jwt_secret": JWT},  # type: ignore[arg-type]
-        postgres=PostgresSettings(password=env.get("pg", STRONG)),  # type: ignore[arg-type]
-        redis=RedisSettings(password=env.get("redis") or None),  # type: ignore[arg-type]
+def _prod(*, redis: str | None = None, pg: str = STRONG) -> Settings:
+    return prod_settings(
+        postgres=PostgresSettings(password=pg),  # type: ignore[arg-type]
+        redis=RedisSettings(password=redis or None),  # type: ignore[arg-type]
     )
 
 
@@ -26,9 +23,8 @@ def test_prod_with_strong_values_passes() -> None:
 
 @pytest.mark.parametrize("bad", [None, "", "devpulse", "change-me", "short-16", "x" * 15])
 def test_prod_rejects_bad_redis_password(bad: str | None) -> None:
-    env = {} if bad is None else {"redis": bad}
     with pytest.raises(ValidationError, match="REDIS_PASSWORD") as info:
-        _prod(**env)
+        _prod(redis=bad)
     if bad:
         assert bad not in str(info.value)
 

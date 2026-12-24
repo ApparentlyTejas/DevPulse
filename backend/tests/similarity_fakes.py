@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import EmbeddingSettings
 from app.modules.similarity.indexing import index_incident
 from app.modules.similarity.models import EMBEDDING_DIM
-from app.modules.similarity.runtime import SimilarityRuntime
+from app.modules.similarity.runtime import RuntimeState, SimilarityRuntime
 from app.modules.similarity.text import EMBED_INSTRUCTION
 
 _WORD = re.compile(r"\w+")
@@ -68,3 +69,47 @@ class RecordingJobQueue:
 
     async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         self.calls.append((incident_id, version))
+
+
+class FakeRuntime:
+    """Stands in for `SimilarityRuntime` where a test only needs its lifecycle."""
+
+    def __init__(self, ready: bool = True) -> None:
+        self.ready = ready
+        self.started = False
+        self.down = False
+        self.timeout: float | None = None
+        self.state = RuntimeState.READY if ready else RuntimeState.FAILED
+
+    def start_loading(self) -> None:
+        self.started = True
+
+    async def wait_ready(self, timeout: float) -> bool:  # noqa: ASYNC109
+        self.timeout = timeout
+        return self.ready
+
+    def shutdown(self) -> None:
+        self.down = True
+
+
+class FakeEngine:
+    def __init__(self) -> None:
+        self.disposed = False
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+def make_snapshot(
+    cache: Path, name: str, files: dict[str, bytes], *, revision: str = "rev1"
+) -> Path:
+    """Lay out `files` as an HF cache snapshot for model `name`; returns the snapshot dir."""
+    root = cache / ("models--" + name.replace("/", "--"))
+    snap = root / "snapshots" / revision
+    for rel, data in files.items():
+        path = snap / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    (root / "refs").mkdir(exist_ok=True)
+    (root / "refs" / "main").write_text(revision)
+    return snap

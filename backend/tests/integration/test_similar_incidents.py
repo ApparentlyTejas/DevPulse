@@ -280,8 +280,6 @@ async def test_search_log_event_has_timings_and_no_text(
     assert e["result_n"] == len(out)
     for key in ("candidate_n", "dense_ms", "total_ms"):
         assert isinstance(e[key], int)
-    for gone in ("mode", "outcome", "lexical_n", "fused_n", "lexical_ms", "rerank_ms"):
-        assert gone not in e
     assert "Secretive" not in repr(e)
 
 

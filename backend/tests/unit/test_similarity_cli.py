@@ -9,24 +9,16 @@ import pytest
 from app.modules.similarity import cli
 from app.modules.similarity import fastembed_models as fm
 from app.modules.similarity.indexing import ReconcileResult
+from tests.similarity_fakes import FakeEngine, FakeRuntime, make_snapshot
 
 EMBED = "org/embed"
 _ENTRY = {"model": EMBED, "sources": {"hf": EMBED}}
 
 
-def _make_snapshot(cache: Path, name: str, content: bytes) -> None:
-    root = cache / ("models--" + name.replace("/", "--"))
-    snap = root / "snapshots" / "rev1"
-    snap.mkdir(parents=True)
-    (snap / "model.onnx").write_bytes(content)
-    (root / "refs").mkdir()
-    (root / "refs" / "main").write_text("rev1")
-
-
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: Any) -> Path:
     cache = tmp_path / "cache"
-    _make_snapshot(cache, EMBED, b"embed-bytes")
+    make_snapshot(cache, EMBED, {"model.onnx": b"embed-bytes"})
     manifest = tmp_path / "model_manifest.json"
     manifest.write_text("{}")
     monkeypatch.setattr(fm, "_MANIFEST_PATH", manifest)
@@ -64,28 +56,7 @@ def test_download_without_flag_fails_on_empty_manifest(env: Path) -> None:
     assert cli.download_models_main([]) == 1
 
 
-class _Rt:
-    def __init__(self, ready: bool = True) -> None:
-        self.ready = ready
-        self.started = False
-        self.down = False
-
-    def start_loading(self) -> None:
-        self.started = True
-
-    async def wait_ready(self, timeout: float) -> bool:  # noqa: ASYNC109
-        return self.ready
-
-    def shutdown(self) -> None:
-        self.down = True
-
-
-class _Engine:
-    async def dispose(self) -> None:
-        pass
-
-
-def _patch_reindex(monkeypatch: Any, rt: _Rt, results: list[ReconcileResult]) -> list[int]:
+def _patch_reindex(monkeypatch: Any, rt: FakeRuntime, results: list[ReconcileResult]) -> list[int]:
     calls: list[int] = []
     queue = list(results)
 
@@ -95,12 +66,12 @@ def _patch_reindex(monkeypatch: Any, rt: _Rt, results: list[ReconcileResult]) ->
 
     monkeypatch.setattr(cli, "build_fastembed_runtime", lambda *a, **k: rt)
     monkeypatch.setattr(cli, "reconcile", fake_reconcile)
-    monkeypatch.setattr(cli, "create_engine", lambda s: _Engine())
+    monkeypatch.setattr(cli, "create_engine", lambda s: FakeEngine())
     return calls
 
 
 def test_reindex_loops_until_nothing_found(monkeypatch: Any, capsys: Any) -> None:
-    rt = _Rt()
+    rt = FakeRuntime()
     calls = _patch_reindex(
         monkeypatch,
         rt,
@@ -113,7 +84,7 @@ def test_reindex_loops_until_nothing_found(monkeypatch: Any, capsys: Any) -> Non
 
 
 def test_reindex_not_ready_exits_1(monkeypatch: Any, capsys: Any) -> None:
-    rt = _Rt(ready=False)
+    rt = FakeRuntime(ready=False)
     calls = _patch_reindex(monkeypatch, rt, [])
     assert cli.reindex_main([]) == 1
     assert calls == []
@@ -122,7 +93,7 @@ def test_reindex_not_ready_exits_1(monkeypatch: Any, capsys: Any) -> None:
 
 
 def test_reindex_stops_when_pass_writes_nothing(monkeypatch: Any, capsys: Any) -> None:
-    rt = _Rt()
+    rt = FakeRuntime()
     calls = _patch_reindex(monkeypatch, rt, [ReconcileResult(3, 1), ReconcileResult(2, 0)])
     assert cli.reindex_main([]) == 1
     assert len(calls) == 2

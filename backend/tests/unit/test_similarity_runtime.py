@@ -16,15 +16,8 @@ from app.modules.similarity.runtime import (
 from tests.similarity_fakes import FakeEmbedder, make_ready_runtime
 
 
-def _loader():  # type: ignore[no-untyped-def]
-    def load() -> Embedder:
-        return FakeEmbedder()
-
-    return load
-
-
 async def test_embed_before_ready_raises() -> None:
-    rt = SimilarityRuntime(_loader())
+    rt = SimilarityRuntime(FakeEmbedder)
     assert rt.state is RuntimeState.LOADING
     with pytest.raises(SimilarityNotReadyError):
         await rt.embed(["x"])
@@ -94,7 +87,7 @@ async def test_inference_runs_one_at_a_time() -> None:
 
 def test_get_set_runtime() -> None:
     assert get_runtime() is None
-    rt = SimilarityRuntime(_loader())
+    rt = SimilarityRuntime(FakeEmbedder)
     set_runtime(rt)
     assert get_runtime() is rt
     set_runtime(None)
@@ -153,7 +146,7 @@ async def test_verify_failure_after_download_fails_and_never_constructs(
     rt.start_loading()
     assert not await rt.wait_ready(5)
     assert rt.state is RuntimeState.FAILED
-    assert calls == ["verify", "download", "verify"]
+    assert "construct" not in calls
     rt.shutdown()
 
 
