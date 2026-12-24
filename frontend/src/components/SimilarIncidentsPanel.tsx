@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ApiError } from "../lib/api/client";
+import { ApiError, defaultRetry } from "../lib/api/client";
+import { retryAfterHint } from "../lib/api/errors";
 import { listSimilarIncidents } from "../lib/api/similarity";
 import { SEVERITY_DOT_CLASS } from "../lib/severity";
 
@@ -10,11 +11,8 @@ export interface SimilarIncidentsPanelProps {
   incidentId: string;
 }
 
-// A 503 means the worker has not indexed this incident yet and has been asked
-// to. The panel waits and asks again after the server's Retry-After (5 s unless
-// it says otherwise), and gives up after about two minutes. A 429 is the
-// per-org rate limit. Both are expected, so they get their own copy rather than
-// the generic failure message (which is the only one with a Retry button).
+// 503 means not indexed yet: poll at Retry-After and give up after MAX_WAIT_SECONDS.
+// 429 and 503 get their own copy; only the generic error offers Retry.
 const DEFAULT_POLL_SECONDS = 5;
 const MAX_WAIT_SECONDS = 120;
 
@@ -29,12 +27,9 @@ function pollSeconds(err: ApiError): number {
   return Math.min(Math.max(s, 1), 60);
 }
 
-// Same policy as the app default (retry 5xx and network errors twice), except
-// 503: that one is answered by polling, not by retrying. 4xx (429 included) is
-// never retried.
+// 503 is answered by polling, not retrying.
 function shouldRetry(failureCount: number, err: unknown): boolean {
-  if (err instanceof ApiError && (err.status < 500 || err.status === 503)) return false;
-  return failureCount < 2;
+  return !isIndexing(err) && defaultRetry(failureCount, err);
 }
 
 function describeSimilarError(
@@ -51,10 +46,7 @@ function describeSimilarError(
   }
   if (err instanceof ApiError && err.status === 429) {
     return {
-      message:
-        err.retryAfterSeconds != null
-          ? `Similar incidents are rate-limited for this organization. Try again in ${err.retryAfterSeconds} seconds.`
-          : "Similar incidents are rate-limited for this organization. Try again shortly.",
+      message: `Similar incidents are rate-limited for this organization. ${retryAfterHint(err)}`,
       retryable: false,
     };
   }
@@ -67,11 +59,10 @@ export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPan
   // The query's errorUpdateCount never resets, even after a success, and the
   // cache outlives this component. So the wait is measured from a baseline
   // taken when the panel mounts and again whenever the user presses Retry.
-  const [baseline, setBaseline] = useState(() => ({
-    incidentId,
-    count: queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0,
-  }));
-  const baseCount = baseline.incidentId === incidentId ? baseline.count : 0;
+  // Callers key the panel by incident so each incident gets its own baseline.
+  const [baseCount, setBaseCount] = useState(
+    () => queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0,
+  );
   const waitedTooLong = (errorCount: number, err: ApiError) =>
     (errorCount - baseCount) * pollSeconds(err) >= MAX_WAIT_SECONDS;
 
@@ -96,7 +87,7 @@ export function SimilarIncidentsPanel({ orgId, incidentId }: SimilarIncidentsPan
   const gaveUpWaiting = isError && isIndexing(error) && waitedTooLong(errorUpdateCount, error);
 
   const retry = () => {
-    setBaseline({ incidentId, count: errorUpdateCount });
+    setBaseCount(errorUpdateCount);
     void refetch();
   };
 

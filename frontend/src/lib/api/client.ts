@@ -31,6 +31,12 @@ export class ApiError extends Error {
   }
 }
 
+// 4xx means the request itself is wrong, so retrying cannot help. Only 5xx and
+// network errors (no ApiError) are retried, at most twice.
+export function defaultRetry(failureCount: number, error: unknown): boolean {
+  return !(error instanceof ApiError && error.status < 500) && failureCount < 2;
+}
+
 function readRetryAfterSeconds(response: Response): number | undefined {
   const header = response.headers.get("Retry-After");
   if (header === null) {

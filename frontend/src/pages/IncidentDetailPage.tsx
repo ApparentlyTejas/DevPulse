@@ -103,7 +103,7 @@ export function IncidentDetailPage() {
 
           <PostmortemPanel orgId={selectedOrgId} incidentId={incidentId} />
 
-          <SimilarIncidentsPanel orgId={selectedOrgId} incidentId={incidentId} />
+          <SimilarIncidentsPanel key={incidentId} orgId={selectedOrgId} incidentId={incidentId} />
         </div>
 
         <IncidentFactsRail

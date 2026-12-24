@@ -3,6 +3,7 @@ import { useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { generatePostmortem, listPostmortems, type Postmortem } from "../lib/api/ai";
 import { ApiError } from "../lib/api/client";
+import { retryAfterHint } from "../lib/api/errors";
 
 export interface PostmortemPanelProps {
   orgId: string;
@@ -17,9 +18,7 @@ export interface PostmortemPanelProps {
 function describeGeneratePostmortemError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) {
-      return err.retryAfterSeconds != null
-        ? `Postmortem generation is rate-limited for this organization. Try again in ${err.retryAfterSeconds} seconds.`
-        : "Postmortem generation is rate-limited for this organization. Try again shortly.";
+      return `Postmortem generation is rate-limited for this organization. ${retryAfterHint(err)}`;
     }
     return err.detail;
   }
