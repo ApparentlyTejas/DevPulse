@@ -271,8 +271,9 @@ async def reconcile(
                 break
             attempted.add(incident_id)
             outcome = await index_incident(session_factory, settings, incident_id, runtime=runtime)
-            indexed += outcome in _INDEXED_OUTCOMES
-            if outcome in _HALTING_OUTCOMES:
+            if outcome in _INDEXED_OUTCOMES:
+                indexed += 1
+            elif outcome in _HALTING_OUTCOMES:
                 halted = True
                 break
     logger.info(
