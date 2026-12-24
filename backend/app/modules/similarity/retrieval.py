@@ -45,25 +45,26 @@ class SimilarMatch:
     score: float
 
 
-async def dense_candidates(
+async def _nearest_incidents(
     db: AsyncSession,
-    org_id: UUID,
-    source_id: UUID,
+    incident: Incident,
     vector: list[float],
     k: int,
     model: str,
-) -> list[tuple[UUID, float]]:
-    """Nearest same-org incidents embedded by `model`, as (incident_id, cosine similarity)."""
+) -> list[tuple[Incident, float]]:
+    """Nearest same-org incidents embedded by `model`, as (incident, cosine similarity)."""
     distance = IncidentEmbedding.embedding.cosine_distance(vector)
     stmt = (
-        select(IncidentEmbedding.incident_id, distance.label("distance"))
-        .where(IncidentEmbedding.org_id == org_id)
-        .where(IncidentEmbedding.incident_id != source_id)
+        select(Incident, distance.label("distance"))
+        .join(IncidentEmbedding, IncidentEmbedding.incident_id == Incident.id)
+        .where(Incident.org_id == incident.org_id)
+        .where(IncidentEmbedding.org_id == incident.org_id)
         .where(IncidentEmbedding.model == model)
-        .order_by(distance, IncidentEmbedding.incident_id)
+        .where(Incident.id != incident.id)
+        .order_by(distance, Incident.id)
         .limit(k)
     )
-    return [(row.incident_id, 1.0 - float(row.distance)) for row in await db.execute(stmt)]
+    return [(row.Incident, 1.0 - float(row.distance)) for row in await db.execute(stmt)]
 
 
 async def _stored_vector(db: AsyncSession, incident: Incident, model: str) -> list[float]:
@@ -78,13 +79,6 @@ async def _stored_vector(db: AsyncSession, incident: Incident, model: str) -> li
     if stored is None:
         raise SimilarityNotIndexedError(incident.id, incident.version)
     return [float(x) for x in stored]
-
-
-async def _load_incidents(db: AsyncSession, org_id: UUID, ids: list[UUID]) -> dict[UUID, Incident]:
-    if not ids:
-        return {}
-    rows = await db.scalars(select(Incident).where(Incident.org_id == org_id, Incident.id.in_(ids)))
-    return {inc.id: inc for inc in rows}
 
 
 async def find_similar_for_incident(
@@ -102,23 +96,20 @@ async def find_similar_for_incident(
         return []
 
     total_start = time.perf_counter()
-    org_id, source_id = incident.org_id, incident.id
 
     start = time.perf_counter()
     vector = await _stored_vector(db, incident, settings.embed_model)
-    candidates = await dense_candidates(
-        db, org_id, source_id, vector, settings.top_k, settings.embed_model
+    candidates = await _nearest_incidents(
+        db, incident, vector, settings.top_k, settings.embed_model
     )
     dense_ms = elapsed_ms(start)
 
-    kept = [(i, score) for i, score in candidates if score >= min_score]
-    by_id = await _load_incidents(db, org_id, [i for i, _ in kept])
-    matches = [SimilarMatch(by_id[i], score) for i, score in kept if i in by_id]
+    matches = [SimilarMatch(inc, score) for inc, score in candidates if score >= min_score]
 
     logger.info(
         "similarity.search",
-        org_id=str(org_id),
-        incident_id=str(source_id),
+        org_id=str(incident.org_id),
+        incident_id=str(incident.id),
         candidate_n=len(candidates),
         result_n=len(matches),
         dense_ms=dense_ms,

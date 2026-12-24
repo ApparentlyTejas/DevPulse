@@ -60,15 +60,4 @@ async def list_similar_incidents(
             detail="This incident is still being indexed.",
             headers={"Retry-After": "5"},
         ) from exc
-    return [
-        SimilarIncidentOut(
-            id=m.incident.id,
-            title=m.incident.title,
-            severity=m.incident.severity,
-            incident_status=m.incident.incident_status,
-            created_at=m.incident.created_at,
-            resolved_at=m.incident.resolved_at,
-            score=m.score,
-        )
-        for m in matches
-    ]
+    return [SimilarIncidentOut.from_match(m) for m in matches]
