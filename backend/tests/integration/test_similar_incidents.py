@@ -8,7 +8,6 @@ import pytest
 import structlog
 from httpx import AsyncClient
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from app.core.config import EmbeddingSettings, Settings, get_settings
@@ -24,47 +23,20 @@ from app.modules.similarity.runtime import (
     set_runtime,
 )
 from app.workers.queue import get_job_queue
+from tests.api_helpers import (
+    Factory,
+    Hdrs,
+    create_incident,
+    register_org,
+    similar_url,
+)
 from tests.similarity_fakes import RecordingJobQueue
 
 pytestmark = pytest.mark.integration
 
-Factory = async_sessionmaker[AsyncSession]
-AUTH = "/api/v1/auth"
-ORGS = "/api/v1/organizations"
-Hdrs = dict[str, str]
-
-
-async def _org(client: AsyncClient) -> tuple[UUID, Hdrs]:
-    email = f"{uuid4().hex[:10]}@example.com"
-    reg = await client.post(AUTH + "/register", json={"email": email, "password": "password99"})
-    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-    org = await client.post(
-        ORGS, json={"name": "Org", "slug": f"org-{uuid4().hex[:10]}"}, headers=hdrs
-    )
-    return UUID(org.json()["id"]), hdrs
-
-
-async def _incident(
-    client: AsyncClient,
-    org_id: UUID,
-    hdrs: Hdrs,
-    title: str,
-    description: str | None = None,
-) -> UUID:
-    body: dict[str, str] = {"title": title, "severity": "sev2"}
-    if description is not None:
-        body["description"] = description
-    resp = await client.post(f"{ORGS}/{org_id}/incidents", json=body, headers=hdrs)
-    assert resp.status_code == 201, resp.text
-    return UUID(resp.json()["id"])
-
-
-def _url(org_id: UUID, incident_id: UUID) -> str:
-    return f"{ORGS}/{org_id}/incidents/{incident_id}/similar"
-
 
 async def _similar(client: AsyncClient, org_id: UUID, hdrs: Hdrs, incident_id: UUID) -> list[dict]:  # type: ignore[type-arg]
-    resp = await client.get(_url(org_id, incident_id), headers=hdrs)
+    resp = await client.get(similar_url(org_id, incident_id), headers=hdrs)
     assert resp.status_code == 200, resp.text
     return resp.json()  # type: ignore[no-any-return]
 
@@ -92,11 +64,11 @@ async def _set_model(factory: Factory, incident_id: UUID, model: str) -> None:
 async def test_returns_related_incidents_best_first(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
-    mid = await _incident(client, org, h, "Payment gateway slow")
-    await _incident(client, org, h, "Coffee machine broken in kitchen")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    close = await create_incident(client, org, h, "Checkout payment gateway timeout errors")
+    mid = await create_incident(client, org, h, "Payment gateway slow")
+    await create_incident(client, org, h, "Coffee machine broken in kitchen")
     out = await _similar(client, org, h, src)
     ids = [UUID(o["id"]) for o in out]
     assert ids[:2] == [close, mid]
@@ -117,11 +89,17 @@ async def test_never_returns_other_org_incidents_with_identical_text(
     test_session_factory: Factory,
     similarity_runtime: SimilarityRuntime,
 ) -> None:
-    org_a, ha = await _org(client)
-    org_b, hb = await _org(client)
-    src = await _incident(client, org_a, ha, "Redis eviction storm", "ECONNRESET on cache nodes")
-    mine = await _incident(client, org_a, ha, "Redis eviction storm", "ECONNRESET on cache nodes")
-    theirs = await _incident(client, org_b, hb, "Redis eviction storm", "ECONNRESET on cache nodes")
+    org_a, ha = await register_org(client)
+    org_b, hb = await register_org(client)
+    src = await create_incident(
+        client, org_a, ha, "Redis eviction storm", "ECONNRESET on cache nodes"
+    )
+    mine = await create_incident(
+        client, org_a, ha, "Redis eviction storm", "ECONNRESET on cache nodes"
+    )
+    theirs = await create_incident(
+        client, org_b, hb, "Redis eviction storm", "ECONNRESET on cache nodes"
+    )
     ids = await _run(test_session_factory, src)
     assert theirs not in ids
     assert ids == [mine]
@@ -130,18 +108,18 @@ async def test_never_returns_other_org_incidents_with_identical_text(
 async def test_source_not_in_own_results(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Disk full on db host")
-    await _incident(client, org, h, "Disk full on cache host")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Disk full on db host")
+    await create_incident(client, org, h, "Disk full on cache host")
     out = await _similar(client, org, h, src)
     assert str(src) not in [o["id"] for o in out]
 
 
 async def test_capped_at_top_k(client: AsyncClient, similarity_runtime: SimilarityRuntime) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Disk full on db host")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Disk full on db host")
     for i in range(6):
-        await _incident(client, org, h, f"Disk full on db host {i}")
+        await create_incident(client, org, h, f"Disk full on db host {i}")
     out = await _similar(client, org, h, src)
     assert len(out) == EmbeddingSettings().top_k
 
@@ -149,26 +127,26 @@ async def test_capped_at_top_k(client: AsyncClient, similarity_runtime: Similari
 async def test_weak_matches_dropped_so_result_can_be_empty(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    await _incident(client, org, h, "Quarterly offsite catering menu")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    await create_incident(client, org, h, "Quarterly offsite catering menu")
     assert await _similar(client, org, h, src) == []
 
 
 async def test_single_incident_org_returns_empty(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Only one")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Only one")
     assert await _similar(client, org, h, src) == []
 
 
 async def test_unindexed_source_returns_503_and_enqueues_one_job(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    await create_incident(client, org, h, "Checkout payment gateway timeout errors")
     async with test_session_factory() as s:
         version = await s.scalar(select(Incident.version).where(Incident.id == src))
         await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == src))
@@ -176,7 +154,7 @@ async def test_unindexed_source_returns_503_and_enqueues_one_job(
     queue = RecordingJobQueue()
     client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
 
-    resp = await client.get(_url(org, src), headers=h)
+    resp = await client.get(similar_url(org, src), headers=h)
 
     assert resp.status_code == 503
     assert resp.json()["detail"] == "This incident is still being indexed."
@@ -195,28 +173,28 @@ async def test_unindexed_source_returns_503_and_enqueues_one_job(
 async def test_unindexed_request_after_worker_indexes_it_succeeds(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    close = await create_incident(client, org, h, "Checkout payment gateway timeout errors")
     async with test_session_factory() as s:
         await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == src))
         await s.commit()
     # The default inline queue plays the worker: the 503 request queues and runs the job.
-    assert (await client.get(_url(org, src), headers=h)).status_code == 503
+    assert (await client.get(similar_url(org, src), headers=h)).status_code == 503
     assert close in [UUID(o["id"]) for o in await _similar(client, org, h, src)]
 
 
 async def test_source_vector_from_another_model_is_a_503_not_a_query(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    await create_incident(client, org, h, "Checkout payment gateway timeout errors")
     await _set_model(test_session_factory, src, "some/other-model")
     queue = RecordingJobQueue()
     client._transport.app.dependency_overrides[get_job_queue] = lambda: queue  # type: ignore[attr-defined]
 
-    resp = await client.get(_url(org, src), headers=h)
+    resp = await client.get(similar_url(org, src), headers=h)
 
     assert resp.status_code == 503
     assert len(queue.calls) == 1
@@ -225,9 +203,9 @@ async def test_source_vector_from_another_model_is_a_503_not_a_query(
 async def test_indexed_incidents_need_no_runtime_in_the_api(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    close = await create_incident(client, org, h, "Checkout payment gateway timeout errors")
     # Indexing is done; from here on the API process has no model at all.
     set_runtime(None)
     assert get_runtime() is None
@@ -238,46 +216,46 @@ async def test_indexed_incidents_need_no_runtime_in_the_api(
 async def test_special_characters_and_very_short_text_do_not_error(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    weird = await _incident(client, org, h, "It's down: api.example.com:443/v1 & more | !")
-    stop = await _incident(client, org, h, "The")
-    await _incident(client, org, h, "api.example.com:443/v1 is down")
-    await _incident(client, org, h, "O'Brien \\ backslash (paren) <tag> *star*")
+    org, h = await register_org(client)
+    weird = await create_incident(client, org, h, "It's down: api.example.com:443/v1 & more | !")
+    stop = await create_incident(client, org, h, "The")
+    await create_incident(client, org, h, "api.example.com:443/v1 is down")
+    await create_incident(client, org, h, "O'Brien \\ backslash (paren) <tag> *star*")
     for iid in (weird, stop):
-        assert (await client.get(_url(org, iid), headers=h)).status_code == 200
+        assert (await client.get(similar_url(org, iid), headers=h)).status_code == 200
         await _run(test_session_factory, iid)
 
 
 async def test_other_org_incident_404(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org_a, ha = await _org(client)
-    org_b, hb = await _org(client)
-    inc = await _incident(client, org_b, hb, "Theirs")
-    resp = await client.get(_url(org_a, inc), headers=ha)
+    org_a, ha = await register_org(client)
+    org_b, hb = await register_org(client)
+    inc = await create_incident(client, org_b, hb, "Theirs")
+    resp = await client.get(similar_url(org_a, inc), headers=ha)
     assert resp.status_code == 404
-    resp = await client.get(_url(org_b, inc), headers=ha)
+    resp = await client.get(similar_url(org_b, inc), headers=ha)
     assert resp.status_code == 404
-    resp = await client.get(_url(org_a, uuid4()), headers=ha)
+    resp = await client.get(similar_url(org_a, uuid4()), headers=ha)
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Incident not found"
 
 
 async def test_disabled_returns_empty(client: AsyncClient) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Anything")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Anything")
     assert await _similar(client, org, h, src) == []
 
 
 async def test_rate_limited_returns_429(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Anything")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Anything")
     limit = get_settings().embeddings.similar_rate_limit_per_minute
     for _ in range(limit):
-        assert (await client.get(_url(org, src), headers=h)).status_code == 200
-    resp = await client.get(_url(org, src), headers=h)
+        assert (await client.get(similar_url(org, src), headers=h)).status_code == 200
+    resp = await client.get(similar_url(org, src), headers=h)
     assert resp.status_code == 429
     assert "Retry-After" in resp.headers
 
@@ -289,9 +267,9 @@ async def test_search_log_event_has_timings_and_no_text(
 ) -> None:
     # The app caches its logger on first use, so capture_logs would miss it; patch in a fresh one.
     monkeypatch.setattr(retrieval, "logger", structlog.get_logger("test"))
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Secretive checkout meltdown")
-    await _incident(client, org, h, "Secretive checkout meltdown again")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Secretive checkout meltdown")
+    await create_incident(client, org, h, "Secretive checkout meltdown again")
     with capture_logs() as logs:
         out = await _similar(client, org, h, src)
     events = [e for e in logs if e["event"] == "similarity.search"]
@@ -337,10 +315,10 @@ def test_not_ready_error_is_importable() -> None:
 async def test_row_from_another_model_is_never_returned_even_when_nearest(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    twin = await _incident(client, org, h, "Checkout payment gateway timeout")
-    far = await _incident(client, org, h, "Payment gateway slow")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    twin = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    far = await create_incident(client, org, h, "Payment gateway slow")
     assert (await _run(test_session_factory, src))[0] == twin
     await _set_model(test_session_factory, twin, "some/other-model")
     ids = await _run(test_session_factory, src)
@@ -351,9 +329,9 @@ async def test_row_from_another_model_is_never_returned_even_when_nearest(
 async def test_threshold_filters_and_scores_are_cosine_similarity(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Checkout payment gateway timeout")
-    close = await _incident(client, org, h, "Checkout payment gateway timeout errors")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    close = await create_incident(client, org, h, "Checkout payment gateway timeout errors")
     out = await _similar(client, org, h, src)
     assert [UUID(o["id"]) for o in out] == [close]
     assert 0.55 <= out[0]["score"] <= 1.0
@@ -363,30 +341,30 @@ async def test_threshold_filters_and_scores_are_cosine_similarity(
 async def test_results_are_ordered_by_score_then_incident_id(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Disk full on db host")
-    twins = [await _incident(client, org, h, "Disk full on cache host") for _ in range(3)]
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Disk full on db host")
+    twins = [await create_incident(client, org, h, "Disk full on cache host") for _ in range(3)]
     assert await _run(test_session_factory, src) == sorted(twins)
 
 
 async def test_unauthenticated_similar_request_does_not_consume_budget(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    src = await _incident(client, org, h, "Anything")
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Anything")
     limit = get_settings().embeddings.similar_rate_limit_per_minute
     for _ in range(limit + 1):
-        assert (await client.get(_url(org, src))).status_code in (401, 403)
-    assert (await client.get(_url(org, src), headers=h)).status_code == 200
+        assert (await client.get(similar_url(org, src))).status_code in (401, 403)
+    assert (await client.get(similar_url(org, src), headers=h)).status_code == 200
 
 
 async def test_non_member_cannot_consume_org_budget(
     client: AsyncClient, similarity_runtime: SimilarityRuntime
 ) -> None:
-    org, h = await _org(client)
-    _, outsider = await _org(client)
-    src = await _incident(client, org, h, "Anything")
+    org, h = await register_org(client)
+    _, outsider = await register_org(client)
+    src = await create_incident(client, org, h, "Anything")
     limit = get_settings().embeddings.similar_rate_limit_per_minute
     for _ in range(limit + 1):
-        assert (await client.get(_url(org, src), headers=outsider)).status_code == 404
-    assert (await client.get(_url(org, src), headers=h)).status_code == 200
+        assert (await client.get(similar_url(org, src), headers=outsider)).status_code == 404
+    assert (await client.get(similar_url(org, src), headers=h)).status_code == 200

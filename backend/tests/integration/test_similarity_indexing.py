@@ -9,7 +9,6 @@ import pytest
 import structlog
 from httpx import AsyncClient
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from app.core.config import EmbeddingSettings
@@ -25,22 +24,9 @@ from app.modules.similarity.indexing import (
 from app.modules.similarity.models import IncidentEmbedding
 from app.modules.similarity.runtime import SimilarityRuntime
 from app.modules.similarity.text import content_hash, embedding_text
+from tests.api_helpers import ORGS, Factory, create_incident, register_org
 
 pytestmark = pytest.mark.integration
-
-Factory = async_sessionmaker[AsyncSession]
-AUTH = "/api/v1/auth"
-ORGS = "/api/v1/organizations"
-
-
-async def _org_id(client: AsyncClient) -> UUID:
-    email = f"{uuid4().hex[:10]}@example.com"
-    reg = await client.post(AUTH + "/register", json={"email": email, "password": "password99"})
-    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-    org = await client.post(
-        ORGS, json={"name": "Org", "slug": f"org-{uuid4().hex[:10]}"}, headers=hdrs
-    )
-    return UUID(org.json()["id"])
 
 
 async def _make_incident(
@@ -77,7 +63,7 @@ async def test_index_writes_row_with_incident_org(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     iid = await _make_incident(test_session_factory, org, description="gateway timeouts")
     outcome = await index_incident(test_session_factory, settings, iid)
     assert outcome is IndexOutcome.WRITTEN
@@ -100,15 +86,9 @@ async def _version(factory: Factory, incident_id: UUID) -> int:
 async def test_incident_version_increments_on_edit_and_status_change(
     client: AsyncClient, test_session_factory: Factory
 ) -> None:
-    email = f"{uuid4().hex[:10]}@example.com"
-    reg = await client.post(AUTH + "/register", json={"email": email, "password": "password99"})
-    hdrs = {"Authorization": f"Bearer {reg.json()['access_token']}"}
-    org = await client.post(
-        ORGS, json={"name": "Org", "slug": f"org-{uuid4().hex[:10]}"}, headers=hdrs
-    )
-    url = f"{ORGS}/{org.json()['id']}/incidents"
-    created = await client.post(url, json={"title": "v", "severity": "sev2"}, headers=hdrs)
-    iid = UUID(created.json()["id"])
+    org_id, hdrs = await register_org(client)
+    url = f"{ORGS}/{org_id}/incidents"
+    iid = await create_incident(client, org_id, hdrs, "v")
     assert await _version(test_session_factory, iid) == 1
     patched = await client.patch(f"{url}/{iid}", json={"title": "v2"}, headers=hdrs)
     assert patched.status_code == 200
@@ -124,7 +104,7 @@ async def test_unchanged_text_advances_source_version_and_clears_staleness(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
     assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.WRITTEN
     async with test_session_factory() as s:
         await s.execute(
@@ -145,7 +125,7 @@ async def test_aba_unchanged_cannot_mark_mismatched_row_current(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     iid = await _make_incident(test_session_factory, org, "text A")
     await index_incident(test_session_factory, settings, iid)  # row: A at v1
     async with test_session_factory() as s:
@@ -187,7 +167,7 @@ async def test_index_changed_title_rewrites_hash(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
     await index_incident(test_session_factory, settings, iid)
     first = await _get_row(test_session_factory, iid)
     assert first is not None
@@ -214,7 +194,7 @@ async def test_index_disabled_and_not_ready_outcomes(
     client: AsyncClient, test_session_factory: Factory
 ) -> None:
     settings = EmbeddingSettings()
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
     # No runtime installed.
     assert await index_incident(test_session_factory, settings, iid) is IndexOutcome.DISABLED
     loading = SimilarityRuntime(lambda: None)  # type: ignore[arg-type,return-value]
@@ -236,7 +216,7 @@ async def test_failed_runtime_gives_a_distinct_outcome_and_reconcile_stops(
     failed.start_loading()
     await failed.wait_ready(10.0)
     try:
-        iid = await _make_incident(test_session_factory, await _org_id(client))
+        iid = await _make_incident(test_session_factory, (await register_org(client))[0])
         settings = EmbeddingSettings()
         outcome = await index_incident(test_session_factory, settings, iid, runtime=failed)
         assert outcome is IndexOutcome.MODEL_FAILED
@@ -250,7 +230,7 @@ async def test_failed_runtime_gives_a_distinct_outcome_and_reconcile_stops(
 async def test_index_error_is_swallowed(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
 
     async def boom(texts: list[str]) -> list[list[float]]:
         raise RuntimeError("embed exploded")
@@ -265,7 +245,7 @@ async def test_concurrent_index_same_incident_no_conflict(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
     results = await asyncio.gather(
         index_incident(test_session_factory, settings, iid),
         index_incident(test_session_factory, settings, iid),
@@ -278,7 +258,7 @@ async def test_concurrent_index_same_incident_no_conflict(
 async def test_delete_incident_cascades_embedding(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    iid = await _make_incident(test_session_factory, await _org_id(client))
+    iid = await _make_incident(test_session_factory, (await register_org(client))[0])
     await index_incident(test_session_factory, EmbeddingSettings(), iid)
     assert await _count_rows(test_session_factory, iid) == 1
     async with test_session_factory() as s:
@@ -293,7 +273,7 @@ async def test_stale_detection_missing_older_and_wrong_model(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     missing = await _make_incident(test_session_factory, org, "missing one")
     older = await _make_incident(test_session_factory, org, "older one")
     wrong = await _make_incident(test_session_factory, org, "wrong model")
@@ -335,7 +315,7 @@ async def test_reconcile_indexes_stale_then_is_idempotent(
 ) -> None:
     settings = EmbeddingSettings()
     await _index_everything(test_session_factory, settings)
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     for n in range(3):
         await _make_incident(test_session_factory, org, f"stale {n}")
     result = await reconcile(test_session_factory, settings)
@@ -349,7 +329,7 @@ async def test_reconcile_respects_max_per_run(
 ) -> None:
     settings = EmbeddingSettings(reconcile_max_per_run=2, reconcile_batch_size=1)
     await _index_everything(test_session_factory, EmbeddingSettings())
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     for n in range(3):
         await _make_incident(test_session_factory, org, f"capped {n}")
     result = await reconcile(test_session_factory, settings)
@@ -364,7 +344,7 @@ async def test_reconcile_time_budget_stops_a_run_early(
 ) -> None:
     settings = EmbeddingSettings(reconcile_time_budget_seconds=2)
     await _index_everything(test_session_factory, EmbeddingSettings())
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     for n in range(3):
         await _make_incident(test_session_factory, org, f"budgeted {n}")
 
@@ -387,7 +367,7 @@ async def test_reconcile_within_budget_reports_not_stopped(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     await _index_everything(test_session_factory, EmbeddingSettings())
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     await _make_incident(test_session_factory, org, "plenty of time")
     result = await reconcile(test_session_factory, EmbeddingSettings())
     assert result == ReconcileResult(found=1, indexed=1, budget_stopped=False)
@@ -398,7 +378,7 @@ async def test_reconcile_stops_when_batch_repeats_failures(
 ) -> None:
     settings = EmbeddingSettings(reconcile_batch_size=5)
     await _index_everything(test_session_factory, EmbeddingSettings())
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     await _make_incident(test_session_factory, org, "always fails")
 
     async def boom(texts: list[str]) -> list[list[float]]:
@@ -413,7 +393,7 @@ async def test_reconcile_stops_when_batch_repeats_failures(
 async def test_reconcile_stops_on_not_ready(
     client: AsyncClient, test_session_factory: Factory
 ) -> None:
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     await _make_incident(test_session_factory, org, "waiting")
     loading = SimilarityRuntime(lambda: None)  # type: ignore[arg-type,return-value]
     try:
@@ -434,7 +414,7 @@ async def test_index_log_event_has_no_incident_text(
     monkeypatch.setattr(indexing, "logger", structlog.get_logger())
     marker = "zebra-unique-marker-title"
     iid = await _make_incident(
-        test_session_factory, await _org_id(client), marker, "hidden-description-text"
+        test_session_factory, (await register_org(client))[0], marker, "hidden-description-text"
     )
     with capture_logs() as logs:
         await index_incident(test_session_factory, EmbeddingSettings(), iid)
@@ -453,7 +433,7 @@ async def test_stale_read_cannot_overwrite_newer_embedding(
     client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
     settings = EmbeddingSettings()
-    org = await _org_id(client)
+    org = (await register_org(client))[0]
     iid = await _make_incident(test_session_factory, org, "version A title")
     version_a = await _version(test_session_factory, iid)
     await index_incident(test_session_factory, settings, iid)
