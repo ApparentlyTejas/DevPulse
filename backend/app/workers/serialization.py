@@ -1,7 +1,7 @@
 """JSON serializer for arq jobs and results.
 
 arq defaults to pickle, and unpickling bytes from Redis runs arbitrary code in the
-worker. JSON can only ever produce plain data, so a reachable Redis can no longer
+worker. JSON can only ever produce plain data, so a reachable Redis cannot
 execute anything. Job arguments and return values must therefore be JSON-safe
 (strings, numbers, booleans, lists, dicts).
 """

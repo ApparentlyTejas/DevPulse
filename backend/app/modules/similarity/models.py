@@ -1,6 +1,6 @@
 """SQLAlchemy model for incident embeddings.
 
-One row per incident, holding the dense vector of its title + description.
+One row per incident, holding the vector of its title + description.
 `model` and `content_hash` let the indexer skip unchanged text and re-embed
 when the configured model changes.
 """

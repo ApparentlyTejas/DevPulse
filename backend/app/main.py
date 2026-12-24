@@ -48,17 +48,7 @@ async def _create_arq_pool(settings: Settings) -> ArqRedis | None:
 def _build_lifespan(
     settings: Settings,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
-    """Build the lifespan context manager bound to a specific `Settings`.
-
-    Bug fix: this used to be a module-level `lifespan` function that called
-    `get_settings()` directly, ignoring whatever `Settings` was passed into
-    `create_app(settings=...)`. That broke the documented contract ("passing
-    settings explicitly is useful in tests") — a caller building the app with
-    test settings (e.g. pointed at a testcontainer Postgres/Redis) would still
-    have startup silently connect using the globally cached `get_settings()`
-    env-derived settings instead. Closing over the actual `settings` passed to
-    `create_app` fixes that.
-    """
+    """Build the lifespan context manager bound to the `Settings` given to `create_app`."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

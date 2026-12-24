@@ -1,10 +1,4 @@
-"""Dense similar-incident retrieval.
-
-Exact pgvector cosine search within the source incident's org, restricted to
-vectors produced by the configured model. The score is cosine similarity
-(1 - cosine distance). Every query is restricted to the source incident's org.
-Nothing here writes.
-"""
+"""Exact pgvector cosine search, scoped to the source incident's org and the configured model."""
 
 from __future__ import annotations
 
@@ -26,12 +20,7 @@ logger = get_logger(__name__)
 
 
 class SimilarityNotIndexedError(Exception):
-    """The source incident has no stored vector from the configured model yet.
-
-    Retrieval never embeds (only the worker loads the model), so the caller
-    decides what to do: the endpoint asks for an index job and tells the client
-    to retry, prompts simply go without context.
-    """
+    """The incident has no stored vector from the configured model yet."""
 
     def __init__(self, incident_id: UUID, version: int) -> None:
         super().__init__(f"incident {incident_id} version {version} is not indexed")

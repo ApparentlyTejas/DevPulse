@@ -1,1 +1,1 @@
-"""Similar-incident retrieval (embeddings and dense search)."""
+"""Similar-incident search: embeddings, indexing and retrieval."""

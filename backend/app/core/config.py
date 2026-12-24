@@ -1,14 +1,7 @@
-"""Application settings.
+"""Application settings: the single boundary between the process environment and the app.
 
-Single boundary between the process environment and the rest of the app.
-Anywhere in the codebase that needs a config value imports `get_settings()`
-from this module. Nothing else reads `os.environ`.
-
-We use pydantic-settings with nested models so config is grouped by concern
-(api, security, postgres, redis, ai). Nested env vars use the `__` separator,
-e.g. `POSTGRES__HOST` overrides `postgres.host`. We also allow the flat
-`POSTGRES_HOST` style by setting `env_nested_delimiter="__"` and using
-explicit prefixed sub-models below.
+Nested env vars use `__` (`POSTGRES__HOST`), and the flat `POSTGRES_HOST` form works
+through each sub-model's prefix. Nothing else reads `os.environ`.
 """
 
 from __future__ import annotations
@@ -139,7 +132,7 @@ class AISettings(BaseSettings):
 
 
 class EmbeddingSettings(BaseSettings):
-    """Similar-incident retrieval (a local embedding model, dense search only)."""
+    """Similar-incident retrieval settings (a local embedding model)."""
 
     model_config = SettingsConfigDict(env_prefix="EMBEDDINGS_", extra="ignore")
 

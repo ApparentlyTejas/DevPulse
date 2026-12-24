@@ -1,10 +1,7 @@
-"""Indexing and reconciliation of incident embeddings.
+"""Embeds incidents into `incident_embeddings` and reconciles stale rows.
 
-`index_incident` embeds one incident's text and upserts it into
-`incident_embeddings`. It uses its own short sessions (no transaction is held
-open while the model runs), never raises, and is safe to run concurrently for
-the same incident. `reconcile` finds stale or missing rows and re-indexes them
-in bounded batches, so a lost job heals itself.
+Indexing never holds a transaction open while the model runs, never raises, and is
+safe to run concurrently for the same incident.
 """
 
 from __future__ import annotations
@@ -89,11 +86,10 @@ async def _mark_current_if_unchanged(
     model: str,
     source_version: int,
 ) -> int:
-    """Same text as the stored row: record that this incident version is covered.
+    """Mark this version covered by the stored row, which already holds the same text.
 
-    Forward-only, and conditional on the row still holding the hash and model we
+    Forward-only and conditional on the row still holding the hash and model we
     compared against, so a concurrent rewrite (A-B-A edits) is never marked current.
-    Returns how many rows it advanced (0 or 1).
     """
     async with session_factory() as session:
         result = await session.execute(

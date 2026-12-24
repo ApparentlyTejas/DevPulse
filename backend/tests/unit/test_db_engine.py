@@ -34,7 +34,7 @@ def test_create_engine_pool_settings() -> None:
 
 
 def test_create_engine_echo_disabled_when_not_debug() -> None:
-    # app_env="prod" now requires real (non-placeholder) JWT, Postgres and Redis secrets.
+    # app_env="prod" requires real (non-placeholder) JWT, Postgres and Redis secrets.
     engine = create_engine(
         _settings(
             app_env="prod",

@@ -1,4 +1,4 @@
-"""Dense retrieval and the /similar endpoint."""
+"""Similar-incident retrieval and the /similar endpoint."""
 
 from __future__ import annotations
 
