@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from arq import create_pool
+from arq.connections import ArqRedis
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -26,6 +27,22 @@ from app.workers.queue import arq_redis_settings
 from app.workers.serialization import job_deserializer, job_serializer
 
 logger = get_logger(__name__)
+
+
+async def _create_arq_pool(settings: Settings) -> ArqRedis | None:
+    """The API never loads the model; it only enqueues index jobs for the worker."""
+    if not settings.embeddings.enabled:
+        return None
+    try:
+        return await create_pool(
+            arq_redis_settings(settings, conn_retries=0),
+            job_serializer=job_serializer,
+            job_deserializer=job_deserializer,
+        )
+    except Exception as exc:
+        # Indexing is best effort: the reconciler heals anything missed.
+        logger.warning("arq.pool_unavailable", error=type(exc).__name__)
+        return None
 
 
 def _build_lifespan(
@@ -62,30 +79,16 @@ def _build_lifespan(
             debug=settings.app_debug,
         )
 
-        # --- DB engine + sessionmaker ---
         engine = create_engine(settings)
         sessionmaker = build_sessionmaker(engine)
         app.state.db_engine = engine
         app.state.db_sessionmaker = sessionmaker
 
-        # --- Redis ---
         redis_client = create_redis(settings)
         app.state.redis = redis_client
 
-        # --- arq pool (only when similarity is on) ---
-        # The API never loads the model; it only enqueues jobs for the worker.
-        arq_pool = None
-        if settings.embeddings.enabled:
-            try:
-                arq_pool = await create_pool(
-                    arq_redis_settings(settings, conn_retries=0),
-                    job_serializer=job_serializer,
-                    job_deserializer=job_deserializer,
-                )
-                app.state.arq_pool = arq_pool
-            except Exception as exc:
-                # Indexing is best effort: the reconciler heals anything missed.
-                logger.warning("arq.pool_unavailable", error=type(exc).__name__)
+        arq_pool = await _create_arq_pool(settings)
+        app.state.arq_pool = arq_pool
 
         try:
             yield

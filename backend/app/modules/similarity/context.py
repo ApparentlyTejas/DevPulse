@@ -80,21 +80,23 @@ async def similar_context_for_prompt(
                 m.incident for m in matches if m.incident.incident_status is IncidentStatus.RESOLVED
             ]
             postmortems = await _latest_postmortems(db, resolved)
-            return [
-                SimilarContext(
-                    title=m.incident.title,
-                    severity=m.incident.severity.value,
-                    status=m.incident.incident_status.value,
-                    created_at=m.incident.created_at,
-                    resolved_at=m.incident.resolved_at,
-                    postmortem_excerpt=(
-                        postmortem_excerpt(postmortems[m.incident.id])
-                        if m.incident.id in postmortems
-                        else None
-                    ),
+            contexts = []
+            for m in matches:
+                inc = m.incident
+                markdown = postmortems.get(inc.id)
+                contexts.append(
+                    SimilarContext(
+                        title=inc.title,
+                        severity=inc.severity.value,
+                        status=inc.incident_status.value,
+                        created_at=inc.created_at,
+                        resolved_at=inc.resolved_at,
+                        postmortem_excerpt=(
+                            postmortem_excerpt(markdown) if markdown is not None else None
+                        ),
+                    )
                 )
-                for m in matches
-            ]
+            return contexts
     except SimilarityNotIndexedError:
         # Not indexed yet: go without context. The panel's own request queues the job.
         logger.info("similarity.prompt_context_skipped", incident_id=str(incident.id))

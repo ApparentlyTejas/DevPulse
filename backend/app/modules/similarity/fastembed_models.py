@@ -1,23 +1,8 @@
 """fastembed adapters and SHA-256 verification of model files.
 
-fastembed (0.10.0) downloads ONNX models through huggingface_hub into the
-HF cache layout under the configured `cache_dir`. The directory is named after
-the Hugging Face repo fastembed fetches the model from, which can differ from
-the model's own name (Qwen/Qwen3-Embedding-0.6B-Q comes from
-Qdrant/Qwen3-Embedding-0.6B-onnx), so the repo is looked up in fastembed's
-public model list rather than derived:
-
-    <cache_dir>/models--<repo org>--<repo name>/
-        refs/main                      (revision hash, when present)
-        blobs/<sha>                    (content-addressed file bodies)
-        snapshots/<revision>/<repo path>   (symlinks into blobs/, e.g.
-                                            onnx/model.onnx, tokenizer.json)
-        files_metadata.json            (fastembed's own size/hash metadata)
-
-`hash_model_files` hashes every file under `snapshots/<revision>/` (following
-symlinks), keyed by the repo-relative path with "/" separators. Only one
-revision is hashed: the one named in `refs/main`, or the sole snapshot.
-`blobs/`, `refs/` and fastembed's metadata file are not part of the model.
+The HF cache directory is named after the repo fastembed downloads from, which can
+differ from the model name, so the repo is looked up in fastembed's model list. Only
+the snapshot named by `refs/main` (or the sole snapshot) is hashed.
 """
 
 from __future__ import annotations
@@ -140,11 +125,9 @@ def ensure_verified(
         raise ModelVerificationError(f"{model_name} is not in the model manifest")
     try:
         verify_model_files(cache_dir, model_name, manifest)
-        return
     except ModelVerificationError:
-        pass
-    download(model_name, cache_dir)
-    verify_model_files(cache_dir, model_name, manifest)
+        download(model_name, cache_dir)
+        verify_model_files(cache_dir, model_name, manifest)
 
 
 class FastembedEmbedder:
