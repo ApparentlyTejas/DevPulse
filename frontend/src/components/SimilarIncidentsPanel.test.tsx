@@ -125,16 +125,21 @@ describe("SimilarIncidentsPanel", () => {
   });
 
   test("polls after the Retry-After interval and shows results once indexed", async () => {
-    // 0.05 s keeps the test fast; the real header is 5.
-    vi.mocked(listSimilarIncidents).mockRejectedValueOnce(new ApiError(503, "indexing", 0.05));
-    vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar()]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValueOnce(new ApiError(503, "indexing", 5));
+      vi.mocked(listSimilarIncidents).mockResolvedValue([makeSimilar()]);
 
-    renderPanel({ retry: true });
+      renderPanel({ retry: true });
+      expect(await screen.findByText(/still being indexed/)).toBeTruthy();
 
-    expect(await screen.findByText(/still being indexed/)).toBeTruthy();
-    expect(await screen.findByRole("link", { name: "Checkout 502 errors" })).toBeTruthy();
-    expect(screen.queryByText(/still being indexed/)).toBeNull();
-    expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(await screen.findByRole("link", { name: "Checkout 502 errors" })).toBeTruthy();
+      expect(screen.queryByText(/still being indexed/)).toBeNull();
+      expect(listSimilarIncidents).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("polls every 5 seconds when the 503 carries no Retry-After", async () => {
@@ -193,6 +198,38 @@ describe("SimilarIncidentsPanel", () => {
 
       await vi.advanceTimersByTimeAsync(60_500);
       expect(listSimilarIncidents).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("coming back to an incident starts a fresh wait", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(listSimilarIncidents).mockRejectedValue(new ApiError(503, "indexing", 60));
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const tree = (incidentId: string) => (
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <SimilarIncidentsPanel key={incidentId} orgId="org-1" incidentId={incidentId} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      const { rerender } = render(tree("inc-1"));
+      await screen.findByText(/still being indexed/);
+      await vi.advanceTimersByTimeAsync(60_500);
+      expect(
+        await screen.findByText("This incident is taking a while to index. Try again later."),
+      ).toBeTruthy();
+
+      // Away and back: inc-1's cached error count is past the cap, so without a
+      // remount the panel would carry the old baseline and give up at once.
+      rerender(tree("inc-2"));
+      await screen.findByText(/still being indexed/);
+      rerender(tree("inc-1"));
+      expect(await screen.findByText(/still being indexed/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     } finally {
       vi.useRealTimers();
     }
