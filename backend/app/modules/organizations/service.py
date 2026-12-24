@@ -134,10 +134,13 @@ async def list_user_orgs(db: AsyncSession, user: User) -> list[Organization]:
     return list(result.scalars().all())
 
 
-async def get_org(db: AsyncSession, org_id: UUID, user: User) -> Organization:
-    membership = await _get_membership(db, org_id, user.id)
-    if membership is None:
+async def require_membership(db: AsyncSession, org_id: UUID, user_id: UUID) -> None:
+    if await _get_membership(db, org_id, user_id) is None:
         raise OrgNotFoundError
+
+
+async def get_org(db: AsyncSession, org_id: UUID, user: User) -> Organization:
+    await require_membership(db, org_id, user.id)
 
     org = await db.get(Organization, org_id)
     if org is None:  # pragma: no cover

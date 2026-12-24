@@ -71,7 +71,7 @@ def rate_limit_by_org(
         # Authenticate and check membership before counting, so outsiders
         # cannot burn an org's budget.
         try:
-            await organizations_service.get_org(db, org_id, current_user)
+            await organizations_service.require_membership(db, org_id, current_user.id)
         except organizations_service.OrgNotFoundError as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found"
