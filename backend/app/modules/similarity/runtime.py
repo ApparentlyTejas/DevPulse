@@ -18,6 +18,7 @@ from threading import Event, Lock
 from typing import TYPE_CHECKING, Protocol
 
 from app.core.logging import get_logger
+from app.core.timing import elapsed_ms
 
 if TYPE_CHECKING:
     from app.core.config import EmbeddingSettings
@@ -75,7 +76,7 @@ class SimilarityRuntime:
             logger.error(
                 "similarity.models",
                 state=RuntimeState.FAILED.value,
-                load_ms=int((time.perf_counter() - start) * 1000),
+                load_ms=elapsed_ms(start),
                 error=type(exc).__name__,
             )
             return
@@ -84,7 +85,7 @@ class SimilarityRuntime:
         logger.info(
             "similarity.models",
             state=RuntimeState.READY.value,
-            load_ms=int((time.perf_counter() - start) * 1000),
+            load_ms=elapsed_ms(start),
         )
 
     async def wait_ready(self, timeout: float) -> bool:  # noqa: ASYNC109

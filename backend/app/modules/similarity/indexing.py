@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import EmbeddingSettings
 from app.core.logging import get_logger
+from app.core.timing import elapsed_ms
 from app.modules.incidents.models import Incident
 from app.modules.similarity.models import IncidentEmbedding
 from app.modules.similarity.runtime import (
@@ -194,7 +195,7 @@ async def index_incident(
         "similarity.index",
         incident_id=str(incident_id),
         outcome=outcome.value,
-        duration_ms=int((time.perf_counter() - start) * 1000),
+        duration_ms=elapsed_ms(start),
     )
     return outcome
 
@@ -279,6 +280,6 @@ async def reconcile(
         found=len(attempted),
         written=written,
         budget_stopped=budget_stopped,
-        duration_ms=int((time.perf_counter() - start) * 1000),
+        duration_ms=elapsed_ms(start),
     )
     return ReconcileResult(found=len(attempted), written=written, budget_stopped=budget_stopped)

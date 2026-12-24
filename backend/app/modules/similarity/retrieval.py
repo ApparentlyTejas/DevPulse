@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import EmbeddingSettings
 from app.core.logging import get_logger
+from app.core.timing import elapsed_ms
 from app.modules.incidents import service as incidents_service
 from app.modules.incidents.models import Incident
 from app.modules.similarity.models import IncidentEmbedding
@@ -65,10 +66,6 @@ async def dense_candidates(
     return [(row.incident_id, 1.0 - float(row.distance)) for row in await db.execute(stmt)]
 
 
-def _ms(start: float) -> int:
-    return int((time.perf_counter() - start) * 1000)
-
-
 async def _stored_vector(db: AsyncSession, incident: Incident, model: str) -> list[float]:
     """The incident's stored vector from the configured model, within its own org."""
     stored = await db.scalar(
@@ -112,7 +109,7 @@ async def find_similar_for_incident(
     candidates = await dense_candidates(
         db, org_id, source_id, vector, settings.top_k, settings.embed_model
     )
-    dense_ms = _ms(start)
+    dense_ms = elapsed_ms(start)
 
     kept = [(i, score) for i, score in candidates if score >= min_score]
     by_id = await _load_incidents(db, org_id, [i for i, _ in kept])
@@ -125,7 +122,7 @@ async def find_similar_for_incident(
         candidate_n=len(candidates),
         result_n=len(matches),
         dense_ms=dense_ms,
-        total_ms=_ms(total_start),
+        total_ms=elapsed_ms(total_start),
     )
     return matches
 
