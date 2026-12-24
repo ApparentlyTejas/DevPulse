@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from app.core.config import get_settings
+from app.core.config import EmbeddingSettings, get_settings
 from app.main import create_app
 from app.modules.similarity.indexing import IndexOutcome
 from app.modules.similarity.models import IncidentEmbedding
@@ -175,7 +175,13 @@ async def test_index_job_retries_when_not_ready(test_session_factory: Factory) -
     set_runtime(loading)
     try:
         with pytest.raises(Retry) as info:
-            await index_incident_job({"session_factory": test_session_factory}, str(uuid4()))
+            await index_incident_job(
+                {
+                    "session_factory": test_session_factory,
+                    "embedding_settings": EmbeddingSettings(),
+                },
+                str(uuid4()),
+            )
     finally:
         set_runtime(None)
     assert info.value.defer_score == 30_000
@@ -198,7 +204,11 @@ async def test_index_job_does_not_retry_a_failed_model(
         # Not a Retry and not an exception: a distinct outcome, logged as an error.
         with capture_logs() as logs:
             result = await index_incident_job(
-                {"session_factory": test_session_factory}, str(uuid4())
+                {
+                    "session_factory": test_session_factory,
+                    "embedding_settings": EmbeddingSettings(),
+                },
+                str(uuid4()),
             )
     finally:
         set_runtime(None)
@@ -216,7 +226,11 @@ async def test_index_job_raises_on_error_outcome(
         return IndexOutcome.ERROR
 
     monkeypatch.setattr("app.workers.settings.index_incident", boom)
-    ctx: dict[str, Any] = {"session_factory": test_session_factory, "job_try": 1}
+    ctx: dict[str, Any] = {
+        "session_factory": test_session_factory,
+        "embedding_settings": EmbeddingSettings(),
+        "job_try": 1,
+    }
     with pytest.raises(Retry):
         await index_incident_job(ctx, str(uuid4()))
     ctx["job_try"] = WorkerSettings.max_tries
@@ -227,7 +241,10 @@ async def test_index_job_raises_on_error_outcome(
 async def test_index_job_returns_outcome_value(
     test_session_factory: Factory, similarity_runtime: SimilarityRuntime
 ) -> None:
-    result = await index_incident_job({"session_factory": test_session_factory}, str(uuid4()))
+    result = await index_incident_job(
+        {"session_factory": test_session_factory, "embedding_settings": EmbeddingSettings()},
+        str(uuid4()),
+    )
     assert result == IndexOutcome.MISSING_INCIDENT.value
 
 
@@ -241,8 +258,10 @@ async def test_reconcile_job_reports_counts(
         headers=hdrs,
     )
     assert resp.status_code == 201
-    out = await reconcile_job({"session_factory": test_session_factory})
-    assert set(out) == {"found", "written", "budget_stopped"}
+    out = await reconcile_job(
+        {"session_factory": test_session_factory, "embedding_settings": EmbeddingSettings()}
+    )
+    assert set(out) == {"found", "indexed", "budget_stopped"}
 
 
 class _FakePool:
@@ -389,7 +408,10 @@ async def test_real_arq_worker_indexes_enqueued_incident(
             redis_settings=settings,
             burst=True,
             max_tries=5,
-            ctx={"session_factory": test_session_factory},
+            ctx={
+                "session_factory": test_session_factory,
+                "embedding_settings": EmbeddingSettings(),
+            },
             handle_signals=False,
             job_serializer=job_serializer,
             job_deserializer=job_deserializer,

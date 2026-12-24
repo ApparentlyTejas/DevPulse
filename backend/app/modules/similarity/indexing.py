@@ -114,10 +114,8 @@ async def _index(
     session_factory: async_sessionmaker[AsyncSession],
     settings: EmbeddingSettings,
     incident_id: UUID,
-    runtime: SimilarityRuntime | None,
+    runtime: SimilarityRuntime,
 ) -> IndexOutcome:
-    if runtime is None:
-        return IndexOutcome.DISABLED
     if runtime.state is RuntimeState.FAILED:
         # Final: the runtime never recovers, so retrying cannot help.
         return IndexOutcome.MODEL_FAILED
@@ -183,7 +181,10 @@ async def index_incident(
         runtime = get_runtime()
     start = time.perf_counter()
     try:
-        outcome = await _index(session_factory, settings, incident_id, runtime)
+        if runtime is None:
+            outcome = IndexOutcome.DISABLED
+        else:
+            outcome = await _index(session_factory, settings, incident_id, runtime)
     except SimilarityNotReadyError:
         outcome = IndexOutcome.NOT_READY
     except Exception as exc:
@@ -223,8 +224,15 @@ async def find_stale_incident_ids(
 @dataclass(frozen=True)
 class ReconcileResult:
     found: int
-    written: int
+    indexed: int  # WRITTEN or UNCHANGED
     budget_stopped: bool = False
+
+
+# Outcomes after which no later incident in the run can succeed.
+_HALTING_OUTCOMES = frozenset(
+    {IndexOutcome.NOT_READY, IndexOutcome.DISABLED, IndexOutcome.MODEL_FAILED}
+)
+_INDEXED_OUTCOMES = frozenset({IndexOutcome.WRITTEN, IndexOutcome.UNCHANGED})
 
 
 async def reconcile(
@@ -236,21 +244,22 @@ async def reconcile(
 ) -> ReconcileResult:
     """Re-index stale incidents in batches, up to `reconcile_max_per_run`.
 
-    Stops early when the runtime is disabled or not ready, when a batch holds
-    only incidents already attempted in this run (so an incident that fails
-    every time cannot spin the loop), and once `reconcile_time_budget_seconds`
-    has elapsed (checked between incidents, so a slow embedder ends the run
-    before arq's job timeout would kill it mid-write). The next run resumes.
+    Stops when the runtime cannot embed, when a batch holds only incidents already
+    attempted this run (so one that always fails cannot spin the loop), or when the
+    time budget is spent. The budget is checked between incidents so a slow embedder
+    ends the run before arq's job timeout kills it mid-write. The next run resumes.
     """
     if runtime is None:
         runtime = get_runtime()
+    if runtime is None:
+        return ReconcileResult(found=0, indexed=0)
     start = time.perf_counter()
     budget_start = clock()
     attempted: set[UUID] = set()
-    written = 0
-    stop = False
+    indexed = 0
     budget_stopped = False
-    while not stop and len(attempted) < settings.reconcile_max_per_run:
+    halted = False
+    while not (halted or budget_stopped) and len(attempted) < settings.reconcile_max_per_run:
         batch_size = min(
             settings.reconcile_batch_size, settings.reconcile_max_per_run - len(attempted)
         )
@@ -262,24 +271,19 @@ async def reconcile(
             break
         for incident_id in fresh:
             if clock() - budget_start >= settings.reconcile_time_budget_seconds:
-                stop = budget_stopped = True
+                budget_stopped = True
                 break
             attempted.add(incident_id)
             outcome = await index_incident(session_factory, settings, incident_id, runtime=runtime)
-            if outcome in (IndexOutcome.WRITTEN, IndexOutcome.UNCHANGED):
-                written += 1
-            elif outcome in (
-                IndexOutcome.NOT_READY,
-                IndexOutcome.DISABLED,
-                IndexOutcome.MODEL_FAILED,
-            ):
-                stop = True
+            indexed += outcome in _INDEXED_OUTCOMES
+            if outcome in _HALTING_OUTCOMES:
+                halted = True
                 break
     logger.info(
         "similarity.reconcile",
         found=len(attempted),
-        written=written,
+        indexed=indexed,
         budget_stopped=budget_stopped,
         duration_ms=elapsed_ms(start),
     )
-    return ReconcileResult(found=len(attempted), written=written, budget_stopped=budget_stopped)
+    return ReconcileResult(found=len(attempted), indexed=indexed, budget_stopped=budget_stopped)

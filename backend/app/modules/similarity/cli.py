@@ -32,20 +32,17 @@ def download_models_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     settings = EmbeddingSettings()
-    names = (settings.embed_model,)
-    download_embedder_files(settings.embed_model, settings.cache_dir)
+    model = settings.embed_model
+    download_embedder_files(model, settings.cache_dir)
 
     try:
         if args.write_manifest:
-            manifest = {name: hash_model_files(settings.cache_dir, name) for name in names}
+            manifest = {model: hash_model_files(settings.cache_dir, model)}
             write_manifest(manifest)
-            for name in names:
-                print(f"wrote {len(manifest[name])} files for {name}")
+            print(f"wrote {len(manifest[model])} files for {model}")
             return 0
-        manifest = load_manifest()
-        for name in names:
-            verify_model_files(settings.cache_dir, name, manifest)
-            print(f"verified {name}")
+        verify_model_files(settings.cache_dir, model, load_manifest())
+        print(f"verified {model}")
     except ModelVerificationError as exc:
         print(f"model verification failed: {exc}", file=sys.stderr)
         return 1
@@ -64,21 +61,21 @@ async def _reindex() -> int:
             print("similarity models are not ready; run devpulse-download-models", file=sys.stderr)
             return 1
         found_total = 0
-        written_total = 0
+        indexed_total = 0
         while True:
             result = await reconcile(session_factory, emb, runtime=runtime)
             if result.found == 0:
                 break
             found_total += result.found
-            written_total += result.written
-            if result.written == 0:
+            indexed_total += result.indexed
+            if result.indexed == 0:
                 print(
                     f"stopped: {result.found} incidents could not be indexed "
-                    f"({written_total} indexed before that)",
+                    f"({indexed_total} indexed before that)",
                     file=sys.stderr,
                 )
                 return 1
-        print(f"indexed {written_total} of {found_total} stale incidents")
+        print(f"indexed {indexed_total} of {found_total} stale incidents")
         return 0
     finally:
         runtime.shutdown()

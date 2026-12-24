@@ -7,9 +7,9 @@ from uuid import UUID
 
 from arq import Retry, cron
 from arq.connections import RedisSettings
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.core.config import EmbeddingSettings, get_settings
+from app.core.config import get_settings
 from app.core.logging import get_logger
 from app.db.engine import create_engine
 from app.db.session import build_sessionmaker
@@ -28,18 +28,10 @@ NOT_READY_DEFER_SECONDS = 30
 ERROR_DEFER_SECONDS = 15
 
 
-def _factory(ctx: dict[str, Any]) -> async_sessionmaker[AsyncSession]:
-    factory: async_sessionmaker[AsyncSession] = ctx["session_factory"]
-    return factory
-
-
-def _embedding_settings(ctx: dict[str, Any]) -> EmbeddingSettings:
-    settings: EmbeddingSettings | None = ctx.get("embedding_settings")
-    return settings if settings is not None else get_settings().embeddings
-
-
 async def index_incident_job(ctx: dict[str, Any], incident_id: str) -> str:
-    outcome = await index_incident(_factory(ctx), _embedding_settings(ctx), UUID(incident_id))
+    outcome = await index_incident(
+        ctx["session_factory"], ctx["embedding_settings"], UUID(incident_id)
+    )
     if outcome is IndexOutcome.NOT_READY:
         # Models are still loading; try again shortly.
         raise Retry(defer=NOT_READY_DEFER_SECONDS)
@@ -56,10 +48,10 @@ async def index_incident_job(ctx: dict[str, Any], incident_id: str) -> str:
 
 
 async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int | bool]:
-    result = await reconcile(_factory(ctx), _embedding_settings(ctx))
+    result = await reconcile(ctx["session_factory"], ctx["embedding_settings"])
     return {
         "found": result.found,
-        "written": result.written,
+        "indexed": result.indexed,
         "budget_stopped": result.budget_stopped,
     }
 
@@ -102,7 +94,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 def _redis_settings() -> RedisSettings:
-    return arq_redis_settings(get_settings(), conn_retries=RedisSettings().conn_retries)
+    return arq_redis_settings(get_settings())
 
 
 class WorkerSettings:

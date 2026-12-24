@@ -241,7 +241,7 @@ async def test_failed_runtime_gives_a_distinct_outcome_and_reconcile_stops(
         outcome = await index_incident(test_session_factory, settings, iid, runtime=failed)
         assert outcome is IndexOutcome.MODEL_FAILED
         result = await reconcile(test_session_factory, settings, runtime=failed)
-        assert result.written == 0
+        assert result.indexed == 0
         assert result.found == 1  # stopped after the first failure, did not grind on
     finally:
         failed.shutdown()
@@ -339,9 +339,9 @@ async def test_reconcile_indexes_stale_then_is_idempotent(
     for n in range(3):
         await _make_incident(test_session_factory, org, f"stale {n}")
     result = await reconcile(test_session_factory, settings)
-    assert result == ReconcileResult(found=3, written=3)
+    assert result == ReconcileResult(found=3, indexed=3)
     again = await reconcile(test_session_factory, settings)
-    assert again == ReconcileResult(found=0, written=0)
+    assert again == ReconcileResult(found=0, indexed=0)
 
 
 async def test_reconcile_respects_max_per_run(
@@ -353,7 +353,7 @@ async def test_reconcile_respects_max_per_run(
     for n in range(3):
         await _make_incident(test_session_factory, org, f"capped {n}")
     result = await reconcile(test_session_factory, settings)
-    assert result.written == 2
+    assert result.indexed == 2
 
 
 async def test_reconcile_time_budget_stops_a_run_early(
@@ -372,15 +372,15 @@ async def test_reconcile_time_budget_stops_a_run_early(
     monkeypatch.setattr(indexing, "logger", structlog.get_logger("test"))
     with capture_logs() as logs:
         result = await reconcile(test_session_factory, settings, clock=lambda: float(next(ticks)))
-    assert result == ReconcileResult(found=1, written=1, budget_stopped=True)
+    assert result == ReconcileResult(found=1, indexed=1, budget_stopped=True)
     event = next(e for e in logs if e["event"] == "similarity.reconcile")
     assert event["budget_stopped"] is True
-    assert event["written"] == 1
+    assert event["indexed"] == 1
 
     # The next run picks up where this one stopped.
     ticks = iter(range(1000))
     resumed = await reconcile(test_session_factory, settings, clock=lambda: float(next(ticks)))
-    assert resumed.written == 1 and resumed.budget_stopped is True
+    assert resumed.indexed == 1 and resumed.budget_stopped is True
 
 
 async def test_reconcile_within_budget_reports_not_stopped(
@@ -390,7 +390,7 @@ async def test_reconcile_within_budget_reports_not_stopped(
     org = await _org_id(client)
     await _make_incident(test_session_factory, org, "plenty of time")
     result = await reconcile(test_session_factory, EmbeddingSettings())
-    assert result == ReconcileResult(found=1, written=1, budget_stopped=False)
+    assert result == ReconcileResult(found=1, indexed=1, budget_stopped=False)
 
 
 async def test_reconcile_stops_when_batch_repeats_failures(
@@ -406,7 +406,7 @@ async def test_reconcile_stops_when_batch_repeats_failures(
 
     similarity_runtime.embed = boom  # type: ignore[method-assign]
     result = await asyncio.wait_for(reconcile(test_session_factory, settings), timeout=10)
-    assert result.written == 0
+    assert result.indexed == 0
     assert result.found == 1
 
 
@@ -420,7 +420,7 @@ async def test_reconcile_stops_on_not_ready(
         result = await reconcile(test_session_factory, EmbeddingSettings(), runtime=loading)
     finally:
         loading.shutdown()
-    assert result.written == 0
+    assert result.indexed == 0
     assert result.found >= 1
 
 

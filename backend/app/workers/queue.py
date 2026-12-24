@@ -24,15 +24,20 @@ INDEX_JOB_NAME = "index_incident_job"
 ENQUEUE_TIMEOUT_SECONDS = 2.0
 
 
-def arq_redis_settings(settings: Settings, *, conn_retries: int) -> RedisSettings:
-    """One place that turns app settings into arq Redis settings (API pool and worker)."""
-    return RedisSettings(
+def arq_redis_settings(settings: Settings, *, conn_retries: int | None = None) -> RedisSettings:
+    """One place that turns app settings into arq Redis settings (API pool and worker).
+
+    `conn_retries` falls back to arq's own default when not given.
+    """
+    redis_settings = RedisSettings(
         host=settings.redis.host,
         port=settings.redis.port,
         database=settings.redis.db,
         password=settings.redis.password_value(),
-        conn_retries=conn_retries,
     )
+    if conn_retries is not None:
+        redis_settings.conn_retries = conn_retries
+    return redis_settings
 
 
 class JobQueue(Protocol):
