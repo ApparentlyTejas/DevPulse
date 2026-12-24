@@ -23,7 +23,7 @@ logger = get_logger(__name__)
 
 class CheckResult(TypedDict):
     status: str  # "ok" | "error"
-    detail: str | None  # error message when status == "error"
+    detail: str | None  # exception class name when status == "error"
 
 
 async def check_database(engine: AsyncEngine) -> CheckResult:
@@ -33,19 +33,10 @@ async def check_database(engine: AsyncEngine) -> CheckResult:
             await conn.execute(text("SELECT 1"))
         return {"status": "ok", "detail": None}
     except Exception as exc:
-        logger.warning("health.db.failed", error=str(exc))
-        return {"status": "error", "detail": str(exc)}
-
-
-def _redact_redis_password(client: aioredis.Redis, message: str) -> str:
-    """Strip the client's password from an error message (it feeds logs and /readyz)."""
-    try:
-        password = client.connection_pool.connection_kwargs.get("password")
-    except Exception:
-        return message
-    if isinstance(password, str) and password:
-        return message.replace(password, "***")
-    return message
+        # /readyz is unauthenticated and driver errors can carry hosts, users or DSNs,
+        # so only the exception class leaves this function, in the response and the log.
+        logger.warning("health.db.failed", error=type(exc).__name__)
+        return {"status": "error", "detail": type(exc).__name__}
 
 
 async def check_redis(client: aioredis.Redis) -> CheckResult:
@@ -56,6 +47,5 @@ async def check_redis(client: aioredis.Redis) -> CheckResult:
             return {"status": "error", "detail": f"unexpected ping response: {pong!r}"}
         return {"status": "ok", "detail": None}
     except Exception as exc:
-        detail = _redact_redis_password(client, str(exc))
-        logger.warning("health.redis.failed", error=detail)
-        return {"status": "error", "detail": detail}
+        logger.warning("health.redis.failed", error=type(exc).__name__)
+        return {"status": "error", "detail": type(exc).__name__}
