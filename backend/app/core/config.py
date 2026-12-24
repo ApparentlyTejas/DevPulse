@@ -22,6 +22,15 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 AppEnv = Literal["local", "dev", "staging", "prod"]
 
+# Values that are public (defaults, docs), so never acceptable as a prod secret.
+_PLACEHOLDER_SECRETS = {"devpulse", "change-me", "change-me-to-a-long-random-string"}
+_MIN_DATASTORE_PASSWORD_LENGTH = 16
+_MIN_JWT_SECRET_LENGTH = 32
+
+
+def _is_weak(value: str, min_len: int) -> bool:
+    return value.lower() in _PLACEHOLDER_SECRETS or len(value) < min_len
+
 
 class APISettings(BaseSettings):
     """HTTP server + CORS configuration."""
@@ -104,6 +113,9 @@ class RedisSettings(BaseSettings):
     def url(self) -> str:
         """Connection URL without credentials; pass `password` separately."""
         return f"redis://{self.host}:{self.port}/{self.db}"
+
+    def password_value(self) -> str | None:
+        return self.password.get_secret_value() if self.password is not None else None
 
 
 class AISettings(BaseSettings):
@@ -188,25 +200,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _reject_placeholder_jwt_secret_in_prod(self) -> Settings:
-        """Refuse to start in prod with a weak or default-placeholder JWT secret.
+        """Refuse to start in prod with a weak or placeholder JWT secret.
 
-        `SecuritySettings.jwt_secret` defaults to the literal `"change-me"`,
-        and `.env.example` ships `change-me-to-a-long-random-string` as its
-        documented placeholder — both are public in the repo's source and
-        README. Anyone who's read either could forge valid access tokens
-        against any deployment that forgot to override this. Outside
-        `app_env == "prod"` (local/dev/staging) the placeholder is left
-        alone, since those environments are expected to use it.
+        The defaults and the `.env.example` placeholder are public, so anyone who
+        has read the repo could forge access tokens against a deployment that
+        forgot to override them.
         """
-        if not self.is_production:
-            return self
-
-        secret = self.security.jwt_secret.get_secret_value()
-        if secret in {"change-me", "change-me-to-a-long-random-string"} or len(secret) < 32:
+        if self.is_production and _is_weak(
+            self.security.jwt_secret.get_secret_value(), _MIN_JWT_SECRET_LENGTH
+        ):
             raise ValueError(
                 "SECURITY_JWT_SECRET must be set to a real random value of at "
-                "least 32 characters when APP_ENV=prod — refusing to start "
-                "with the default/placeholder secret."
+                f"least {_MIN_JWT_SECRET_LENGTH} characters when APP_ENV=prod. "
+                "Refusing to start with the default/placeholder secret."
             )
         return self
 
@@ -214,34 +220,23 @@ class Settings(BaseSettings):
     def _reject_weak_datastore_passwords_in_prod(self) -> Settings:
         """Refuse to start in prod with a missing, placeholder or short Redis/Postgres password.
 
-        Compose defaults both to `devpulse` for local use. Outside prod a missing Redis
-        password is fine. The messages name the variable only, never its value.
+        Compose defaults both to `devpulse` for local use. The messages name the
+        variable only, never its value.
         """
         if not self.is_production:
             return self
-        if _weak_password(self.redis.password):
-            raise ValueError(
-                "REDIS_PASSWORD must be set to a random value of at least "
-                f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
-                "refusing to start with a missing or placeholder password."
-            )
-        if _weak_password(self.postgres.password):
-            raise ValueError(
-                "POSTGRES_PASSWORD must be set to a random value of at least "
-                f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
-                "refusing to start with a missing or placeholder password."
-            )
+        for name, secret in (
+            ("REDIS_PASSWORD", self.redis.password),
+            ("POSTGRES_PASSWORD", self.postgres.password),
+        ):
+            value = secret.get_secret_value() if secret is not None else ""
+            if _is_weak(value, _MIN_DATASTORE_PASSWORD_LENGTH):
+                raise ValueError(
+                    f"{name} must be set to a random value of at least "
+                    f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
+                    "refusing to start with a missing or placeholder password."
+                )
         return self
-
-
-# Passwords that are public (defaults, docs) or too short to hold up if a port is exposed.
-_PLACEHOLDER_PASSWORDS = {"devpulse", "change-me", "change-me-to-a-long-random-string"}
-_MIN_DATASTORE_PASSWORD_LENGTH = 16
-
-
-def _weak_password(secret: SecretStr | None) -> bool:
-    value = secret.get_secret_value() if secret is not None else ""
-    return value.lower() in _PLACEHOLDER_PASSWORDS or len(value) < _MIN_DATASTORE_PASSWORD_LENGTH
 
 
 @lru_cache(maxsize=1)

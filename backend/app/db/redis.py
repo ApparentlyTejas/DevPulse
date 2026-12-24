@@ -18,11 +18,6 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
-def _password(settings: Settings) -> str | None:
-    secret = settings.redis.password
-    return secret.get_secret_value() if secret is not None else None
-
-
 def create_redis(settings: Settings) -> aioredis.Redis:
     """Build an async Redis client from settings.
 
@@ -37,7 +32,7 @@ def create_redis(settings: Settings) -> aioredis.Redis:
     # suppressed rather than widening this function's own signature.
     client = aioredis.from_url(  # type: ignore[no-untyped-call]
         settings.redis.url,
-        password=_password(settings),
+        password=settings.redis.password_value(),
         encoding="utf-8",
         decode_responses=True,
         max_connections=20,
