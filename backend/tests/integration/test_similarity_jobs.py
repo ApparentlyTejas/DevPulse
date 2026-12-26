@@ -14,7 +14,7 @@ from arq.connections import RedisSettings
 from arq.worker import Worker
 from arq.worker import func as arq_func
 from httpx import AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from structlog.testing import capture_logs
 
 from app.core.config import EmbeddingSettings, get_settings
@@ -31,7 +31,7 @@ from app.workers.queue import (
 )
 from app.workers.serialization import job_deserializer, job_serializer
 from app.workers.settings import WorkerSettings, index_incident_job, reconcile_job
-from tests.api_helpers import ORGS, Factory, create_incident, register_org
+from tests.api_helpers import ORGS, Factory, create_incident, register_org, similar_url
 
 pytestmark = pytest.mark.integration
 
@@ -379,3 +379,45 @@ async def test_real_arq_worker_indexes_enqueued_incident(
     finally:
         await pool.aclose()
     assert await _hash(test_session_factory, incident_id) is not None
+
+
+async def test_index_job_runs_with_and_without_a_request_id(
+    test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    ctx = {"session_factory": test_session_factory, "embedding_settings": EmbeddingSettings()}
+    missing = IndexOutcome.MISSING_INCIDENT.value
+    assert await index_incident_job(ctx, str(uuid4())) == missing
+    assert await index_incident_job(ctx, str(uuid4()), "req-12345678") == missing
+    assert "request_id" not in structlog.contextvars.get_contextvars()
+
+
+async def test_arq_queue_passes_the_request_id_only_when_one_is_bound() -> None:
+    pool = _FakePool()
+    iid = uuid4()
+    await ArqJobQueue(pool).enqueue_index(iid)  # type: ignore[arg-type]
+    with structlog.contextvars.bound_contextvars(request_id="req-12345678"):
+        await ArqJobQueue(pool).enqueue_index(iid, 3)  # type: ignore[arg-type]
+    assert pool.calls[0][0] == ("index_incident_job", str(iid))
+    assert pool.calls[1] == (
+        ("index_incident_job", str(iid), "req-12345678"),
+        {"_job_id": f"index:{iid}:3"},
+    )
+
+
+async def test_similar_503_enqueue_carries_the_callers_request_id(
+    client: AsyncClient, test_session_factory: Factory, similarity_runtime: SimilarityRuntime
+) -> None:
+    org, h = await register_org(client)
+    src = await create_incident(client, org, h, "Checkout payment gateway timeout")
+    async with test_session_factory() as s:
+        await s.execute(delete(IncidentEmbedding).where(IncidentEmbedding.incident_id == src))
+        await s.commit()
+    pool = _FakePool()
+    client._transport.app.dependency_overrides[get_job_queue] = lambda: ArqJobQueue(pool)  # type: ignore[attr-defined,arg-type]
+
+    resp = await client.get(similar_url(org, src), headers={**h, "X-Request-ID": "caller-req-0001"})
+
+    assert resp.status_code == 503
+    assert resp.headers["X-Request-ID"] == "caller-req-0001"
+    assert len(pool.calls) == 1
+    assert pool.calls[0][0][2] == "caller-req-0001"

@@ -94,5 +94,6 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 
 # Uvicorn workers: 1 here; in prod we set this via env or run gunicorn+uvicorn.
-# --proxy-headers because we'll sit behind Nginx in prod.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+# --proxy-headers because we'll sit behind Nginx in prod. --no-access-log because
+# RequestContextMiddleware writes the access log.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*", "--no-access-log"]

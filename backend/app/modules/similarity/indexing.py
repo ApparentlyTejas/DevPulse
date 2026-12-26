@@ -30,6 +30,7 @@ from app.modules.similarity.runtime import (
     get_runtime,
 )
 from app.modules.similarity.text import content_hash, embedding_text
+from app.observability import metrics
 
 logger = get_logger(__name__)
 
@@ -188,6 +189,7 @@ async def index_incident(
         logger.error(
             "similarity.index_error", incident_id=str(incident_id), error=type(exc).__name__
         )
+    metrics.INDEX_JOBS.labels(outcome.value).inc()
     logger.info(
         "similarity.index",
         incident_id=str(incident_id),
@@ -276,6 +278,8 @@ async def reconcile(
             elif outcome in _HALTING_OUTCOMES:
                 halted = True
                 break
+    metrics.RECONCILE_RUNS.labels("true" if budget_stopped else "false").inc()
+    metrics.RECONCILE_INDEXED.inc(indexed)
     logger.info(
         "similarity.reconcile",
         found=len(attempted),

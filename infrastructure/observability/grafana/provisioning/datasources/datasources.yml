@@ -1,0 +1,41 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: devpulse-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+
+  - name: Loki
+    uid: devpulse-loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      # Open the trace from a log line that carries trace_id. Matches both the
+      # JSON form ("trace_id": "...") and the dev console form (trace_id=...).
+      derivedFields:
+        - name: trace_id
+          matcherRegex: 'trace_id\W+([0-9a-f]{32})'
+          url: '$${__value.raw}'
+          datasourceUid: devpulse-tempo
+
+  - name: Tempo
+    uid: devpulse-tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: devpulse-loki
+        customQuery: true
+        query: '{service=~".+"} |= "$${__trace.traceId}"'
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+      serviceMap:
+        datasourceUid: devpulse-prometheus

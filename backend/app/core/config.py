@@ -10,7 +10,14 @@ import json
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, computed_field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    SecretStr,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 AppEnv = Literal["local", "dev", "staging", "prod"]
@@ -158,6 +165,26 @@ class EmbeddingSettings(BaseSettings):
         return self
 
 
+class ObservabilitySettings(BaseSettings):
+    """Metrics, tracing and error reporting. Everything optional is off by default."""
+
+    model_config = SettingsConfigDict(env_prefix="OBSERVABILITY_", extra="ignore")
+
+    metrics_enabled: bool = True
+    worker_metrics_port: int = 9101
+    # These two use the names the OpenTelemetry and Sentry SDKs already read.
+    otel_endpoint: str | None = Field(
+        default=None, validation_alias=AliasChoices("OTEL_EXPORTER_OTLP_ENDPOINT")
+    )
+    otel_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    sentry_dsn: SecretStr | None = Field(default=None, validation_alias=AliasChoices("SENTRY_DSN"))
+
+    @field_validator("otel_endpoint", "sentry_dsn", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        return None if value == "" else value
+
+
 class Settings(BaseSettings):
     """Root application settings.
 
@@ -186,6 +213,7 @@ class Settings(BaseSettings):
     redis: RedisSettings = Field(default_factory=RedisSettings)
     ai: AISettings = Field(default_factory=AISettings)
     embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
+    observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
 
     @property
     def is_production(self) -> bool:

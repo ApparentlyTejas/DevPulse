@@ -11,6 +11,7 @@ import asyncio
 from typing import Annotated, Protocol
 from uuid import UUID
 
+import structlog
 from arq.connections import ArqRedis, RedisSettings
 from fastapi import Depends, Request
 
@@ -54,7 +55,11 @@ class ArqJobQueue:
     async def enqueue_index(self, incident_id: UUID, version: int | None = None) -> None:
         job_id = None if version is None else f"index:{incident_id}:{version}"
         # arq returns None (and queues nothing) when a job with this id already exists.
-        await self._pool.enqueue_job(INDEX_JOB_NAME, str(incident_id), _job_id=job_id)
+        args: list[str] = [str(incident_id)]
+        request_id = structlog.contextvars.get_contextvars().get("request_id")
+        if request_id:
+            args.append(request_id)
+        await self._pool.enqueue_job(INDEX_JOB_NAME, *args, _job_id=job_id)
 
 
 class NullJobQueue:

@@ -23,6 +23,7 @@ def _patch(
     monkeypatch.setattr(worker_settings, "get_settings", lambda: settings)
     monkeypatch.setattr(worker_settings, "create_engine", lambda s: engine)
     monkeypatch.setattr(worker_settings, "build_fastembed_runtime", lambda e: runtime)
+    monkeypatch.setattr(worker_settings, "start_worker_metrics_server", lambda port: None)
     return engine
 
 

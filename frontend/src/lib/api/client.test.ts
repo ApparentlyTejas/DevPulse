@@ -169,3 +169,35 @@ describe("apiRequest", () => {
     expect(localStorage.getItem(REFRESH_TOKEN_KEY)).toBe("new-refresh-token");
   });
 });
+
+describe("API base URL", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  test("defaults to the relative /api/v1 path when VITE_API_BASE_URL is unset", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", undefined);
+    vi.resetModules();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { apiRequest: freshApiRequest } = await import("./client");
+    await freshApiRequest("/foo");
+
+    expect(String(fetchMock.mock.calls[0][0]).startsWith("/api/v1/")).toBe(true);
+  });
+
+  test("VITE_API_BASE_URL overrides the default", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "http://example.test/api/v1");
+    vi.resetModules();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { apiRequest: freshApiRequest } = await import("./client");
+    await freshApiRequest("/foo");
+
+    expect(fetchMock.mock.calls[0][0]).toBe("http://example.test/api/v1/foo");
+  });
+});

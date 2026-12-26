@@ -47,7 +47,7 @@ describe("services api", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:8000/api/v1/organizations/org-1/services?limit=20&offset=0");
+    expect(url).toBe("/api/v1/organizations/org-1/services?limit=20&offset=0");
     expect(page).toEqual({
       items: [
         {
@@ -160,7 +160,7 @@ describe("services api", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:8000/api/v1/organizations/org-1/services/svc-1");
+    expect(url).toBe("/api/v1/organizations/org-1/services/svc-1");
     expect(service).toEqual({
       id: "svc-1",
       org_id: "org-1",
@@ -208,7 +208,7 @@ describe("services api", () => {
     const service = await updateService("org-1", "svc-1", { name: "Renamed", status: "degraded" });
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:8000/api/v1/organizations/org-1/services/svc-1");
+    expect(url).toBe("/api/v1/organizations/org-1/services/svc-1");
     expect(init.method).toBe("PATCH");
     expect(JSON.parse(init.body as string)).toEqual({ name: "Renamed", status: "degraded" });
     expect(service).toEqual({
@@ -239,7 +239,7 @@ describe("services api", () => {
     });
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("http://localhost:8000/api/v1/organizations/org-1/services/svc-1");
+    expect(url).toBe("/api/v1/organizations/org-1/services/svc-1");
     expect(init.method).toBe("DELETE");
   });
 });
