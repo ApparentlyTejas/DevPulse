@@ -1,5 +1,5 @@
 # =============================================================================
-# DevPulse — developer commands.
+# DevPulse: developer commands.
 # Run `make help` to see what's available.
 # =============================================================================
 
@@ -12,6 +12,9 @@ SHELL := /bin/bash
 SERVICE ?=
 COMPOSE := docker compose
 COMPOSE_PROD := docker compose -f docker-compose.yml -f docker-compose.prod.yml
+# The override file is only auto-loaded without -f, so the dev target names it.
+COMPOSE_OBS := docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.observability.yml
+COMPOSE_PROD_OBS := docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.observability.yml
 
 # ----- Help ------------------------------------------------------------------
 .PHONY: help
@@ -61,6 +64,25 @@ prod-down: ## Stop the production stack (keeps volumes).
 
 prod-logs: ## Tail production logs (use SERVICE=api to follow one service).
 	$(COMPOSE_PROD) logs -f --tail=200 $(SERVICE)
+
+# ----- Monitoring stack (optional; needs GRAFANA_ADMIN_PASSWORD in .env) -----
+.PHONY: obs-up obs-down prod-obs-up prod-obs-down
+obs-up: ## Start the dev stack plus Prometheus, Grafana, Tempo, Loki and Alloy.
+	$(COMPOSE_OBS) up -d --build
+	@echo
+	@echo "Grafana:  http://127.0.0.1:3000 (user admin, password GRAFANA_ADMIN_PASSWORD)"
+
+obs-down: ## Stop the dev stack and the monitoring stack (keeps volumes).
+	$(COMPOSE_OBS) down
+
+prod-obs-up: ## Start the production stack plus the monitoring stack.
+	$(COMPOSE_PROD_OBS) up -d --build
+	@echo
+	@echo "Web:      http://localhost:$${WEB_PORT:-8080}"
+	@echo "Grafana:  http://127.0.0.1:3000 (on a server, use an SSH tunnel)"
+
+prod-obs-down: ## Stop the production stack and the monitoring stack (keeps volumes).
+	$(COMPOSE_PROD_OBS) down
 
 # ----- Backend dev (inside the api container) -------------------------------
 .PHONY: shell psql redis-cli

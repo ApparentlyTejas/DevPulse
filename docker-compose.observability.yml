@@ -1,0 +1,132 @@
+# =============================================================================
+# DevPulse optional monitoring stack: Prometheus, Grafana, Tempo, Loki, Alloy.
+# Not auto-loaded. Add it with another -f, naming every file explicitly (the
+# override file is only auto-loaded when no -f is given):
+#
+#   make obs-up        dev:  base + override + this file
+#   make prod-obs-up   prod: base + prod + this file
+#
+# Only Grafana is published, on 127.0.0.1:3000 (use an SSH tunnel on a server).
+# Prometheus, Tempo, Loki and Alloy are reachable on the compose network only.
+# This file also turns tracing on in the api and worker by pointing them at Tempo.
+# =============================================================================
+
+services:
+  api:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+
+  worker:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./infrastructure/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks:
+      - devpulse
+
+  tempo:
+    image: grafana/tempo:2.10.11
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./infrastructure/observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    networks:
+      - devpulse
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./infrastructure/observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    networks:
+      - devpulse
+
+  # SECURITY: Alloy mounts the Docker socket to discover containers and read
+  # their logs. A read-only mount does not stop API calls over the socket, so
+  # access to it is effectively root on the host. This is accepted because the
+  # stack is optional and Alloy publishes no port. A socket-free path (tailing
+  # /var/lib/docker/containers) was rejected: those files do not exist on the
+  # host under Docker Desktop, and they carry no compose service labels anyway.
+  # See ADR 0007.
+  alloy:
+    image: grafana/alloy:v1.23.0
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    environment:
+      # Ship only this project's containers, not other compose projects.
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-devpulse}
+    # The socket is root-owned on most hosts, so Alloy runs as root.
+    user: "0:0"
+    volumes:
+      - ./infrastructure/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+    networks:
+      - devpulse
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    environment:
+      # No default: an exposed Grafana with a known password would leak logs.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      # Localhost only. On a server, reach it with an SSH tunnel.
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+    networks:
+      - devpulse
+
+volumes:
+  prometheus-data:
+    name: devpulse_prometheus_data
+  tempo-data:
+    name: devpulse_tempo_data
+  loki-data:
+    name: devpulse_loki_data
+  alloy-data:
+    name: devpulse_alloy_data
+  grafana-data:
+    name: devpulse_grafana_data

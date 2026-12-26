@@ -1,0 +1,79 @@
+groups:
+  - name: devpulse
+    rules:
+      - alert: ApiHigh5xxRatio
+        expr: |
+          sum(rate(http_requests_total{job="api", status=~"5.."}[5m]))
+            / sum(rate(http_requests_total{job="api"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: More than 5% of API requests are failing with 5xx.
+
+      # AI routes (triage and postmortem) are excluded here and covered by the
+      # looser rule below, because a Claude call legitimately takes seconds.
+      - alert: ApiHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(http_request_duration_seconds_bucket{job="api", route!~".*/(triage|postmortem)"}[5m])
+          )) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: API p95 latency is above 2 s, excluding AI routes.
+
+      - alert: ApiAiRoutesHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(http_request_duration_seconds_bucket{job="api", route=~".*/(triage|postmortem)"}[5m])
+          )) > 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 latency of the AI routes is above 60 s.
+
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus cannot scrape the API.
+
+      - alert: WorkerDown
+        expr: up{job="worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus cannot scrape the worker.
+
+      # The gauge is absent when embeddings are off, so this stays quiet then.
+      # 15 minutes covers a first-start model download.
+      - alert: WorkerModelNotReady
+        expr: devpulse_worker_model_ready == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The worker has not loaded the embedding model for 15 minutes.
+
+      - alert: IndexJobsFailing
+        expr: increase(devpulse_index_jobs_total{outcome=~"error|model_failed"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Index jobs ended in error or model_failed in the last 10 minutes.
+
+      - alert: AiErrorRatioHigh
+        expr: |
+          sum(rate(devpulse_ai_requests_total{outcome=~"error|timeout"}[10m]))
+            / sum(rate(devpulse_ai_requests_total[10m])) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 20% of Anthropic calls are failing or timing out.

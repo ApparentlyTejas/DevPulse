@@ -1,0 +1,64 @@
+// Ships container logs to Loki. Labels are only `service` (the compose service)
+// and `level`. Request and trace IDs stay in the log body; query them in LogQL
+// with `| json`.
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=" + sys.env("COMPOSE_PROJECT_NAME")]
+  }
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.process.logs.receiver]
+}
+
+loki.process "logs" {
+  // JSON logs (APP_ENV != local) are parsed to get the level. Lines that do
+  // not parse (dev console output, uvicorn banners, other images) pass through
+  // unchanged with no level label.
+  // Dev console output carries ANSI colour codes; strip them so the lines are
+  // readable and trace_id links work. JSON lines contain no escape bytes.
+  stage.replace {
+    expression = "(\\x1b\\[[0-9;]*m)"
+    replace    = ""
+  }
+
+  stage.json {
+    expressions = { level = "level" }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  // Keep the label set bounded: anything outside the known levels is dropped.
+  stage.match {
+    selector = "{level!~\"debug|info|warning|error|critical\"}"
+
+    stage.label_drop {
+      values = ["level"]
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
