@@ -23,6 +23,7 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
+from app.observability.http import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.workers.queue import arq_redis_settings
 from app.workers.serialization import job_deserializer, job_serializer
 
@@ -117,6 +118,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     _configure_cors(app, settings)
+    # Added after CORS so it is the outermost layer and sees every response.
+    app.add_middleware(RequestContextMiddleware)
     _register_health_endpoints(app, settings)
     app.include_router(api_router, prefix=settings.api.v1_prefix)
 
@@ -133,6 +136,7 @@ def _configure_cors(app: FastAPI, settings: Settings) -> None:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
+        expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )
 

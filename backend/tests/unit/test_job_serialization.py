@@ -25,3 +25,14 @@ def test_serializer_rejects_values_json_cannot_hold() -> None:
 def test_deserializer_rejects_pickle() -> None:
     with pytest.raises(ValueError):
         job_deserializer(pickle.dumps({"f": "index_incident_job"}))
+
+
+def test_round_trip_with_request_id_argument() -> None:
+    data: dict[str, Any] = {
+        "t": 1,
+        "f": "index_incident_job",
+        "a": ["abc", "0123456789abcdef"],
+        "k": {},
+        "et": 1700,
+    }
+    assert job_deserializer(job_serializer(data)) == data

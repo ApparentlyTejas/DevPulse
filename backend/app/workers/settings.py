@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+import structlog
 from arq import Retry, cron
 from arq.connections import RedisSettings
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -28,7 +29,17 @@ NOT_READY_DEFER_SECONDS = 30
 ERROR_DEFER_SECONDS = 15
 
 
-async def index_incident_job(ctx: dict[str, Any], incident_id: str) -> str:
+async def index_incident_job(
+    ctx: dict[str, Any], incident_id: str, request_id: str | None = None
+) -> str:
+    # Carry the enqueuing request's ID so its log lines and the job's can be joined.
+    if request_id is None:
+        return await _index_incident(ctx, incident_id)
+    with structlog.contextvars.bound_contextvars(request_id=request_id):
+        return await _index_incident(ctx, incident_id)
+
+
+async def _index_incident(ctx: dict[str, Any], incident_id: str) -> str:
     outcome = await index_incident(
         ctx["session_factory"], ctx["embedding_settings"], UUID(incident_id)
     )
