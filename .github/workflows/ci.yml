@@ -9,12 +9,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 defaults:
   run:
     working-directory: backend
 
 jobs:
   lint:
+    timeout-minutes: 15
     name: Lint (ruff)
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +44,7 @@ jobs:
         run: uv run ruff format --check .
 
   typecheck:
+    timeout-minutes: 15
     name: Type check (mypy)
     runs-on: ubuntu-latest
     steps:
@@ -60,6 +66,7 @@ jobs:
         run: uv run mypy app mcp_server
 
   test:
+    timeout-minutes: 15
     name: Test + coverage
     runs-on: ubuntu-latest
     steps:
@@ -97,6 +104,7 @@ jobs:
           retention-days: 30
 
   frontend:
+    timeout-minutes: 15
     name: Frontend (lint, types, tests, build)
     runs-on: ubuntu-latest
     defaults:
@@ -137,6 +145,7 @@ jobs:
         run: npm run build
 
   images:
+    timeout-minutes: 20
     name: Images, observability config and production smoke test
     runs-on: ubuntu-latest
     defaults:

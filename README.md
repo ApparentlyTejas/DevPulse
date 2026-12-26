@@ -186,7 +186,7 @@ This runs `docker-compose.yml` with `docker-compose.prod.yml` on top. Compose re
 
 The app also rejects weak or placeholder values when `APP_ENV=prod`. Use URL-safe secrets such as `openssl rand -hex 32`, because the Postgres connection string is built with the password inside it.
 
-Only the web container is published, on `WEB_PORT` (default 8080). It is nginx: it serves the frontend and proxies `/api/` to the API. `/docs`, `/metrics`, `/healthz` and `/readyz` are not reachable through it. Nginx overwrites `X-Forwarded-For` with the address it sees, so clients cannot spoof their IP. Once a trusted TLS proxy sits in front, enable the commented `real_ip` block in `frontend/nginx/default.conf` so the original client address survives. Postgres, Redis and the API publish nothing in this mode.
+Only the web container is published, on `WEB_PORT` (default 8080). It is nginx: it serves the frontend and proxies `/api/` to the API. `/docs`, `/metrics`, `/healthz` and `/readyz` never reach the API: nginx answers those paths with the frontend page. Nginx overwrites `X-Forwarded-For` with the address it sees, so clients cannot spoof their IP. Once a trusted TLS proxy sits in front, enable the commented `real_ip` block in `frontend/nginx/default.conf` so the original client address survives. Postgres, Redis and the API publish nothing in this mode.
 
 Migrations run in a one-shot `migrate` service that executes `alembic upgrade head`. The API and the worker start only after it succeeds, so a failed migration leaves them down instead of running against the wrong schema.
 
@@ -195,7 +195,7 @@ Migrations run in a one-shot `migrate` service that executes `alembic upgrade he
 The monitoring stack is optional and runs next to the app: Prometheus for metrics, Tempo for traces, Loki for logs, Alloy to ship container logs, and Grafana to look at all of it.
 
 ```bash
-GRAFANA_ADMIN_PASSWORD=... make obs-up        # dev stack plus monitoring
+make obs-up                                   # dev stack plus monitoring (set GRAFANA_ADMIN_PASSWORD in .env, or pass it inline)
 make prod-obs-up                              # production stack plus monitoring
 make obs-down                                 # or prod-obs-down
 ```

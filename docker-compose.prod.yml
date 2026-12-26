@@ -7,6 +7,8 @@
 
 x-prod-secrets: &prod-secrets
   APP_ENV: prod
+  # Pinned here so a .env copied from .env.example (APP_DEBUG=true) cannot enable debug.
+  APP_DEBUG: "false"
   SECURITY_JWT_SECRET: ${SECURITY_JWT_SECRET:?set SECURITY_JWT_SECRET in .env}
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
