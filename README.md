@@ -169,6 +169,67 @@ DEVPULSE_MCP_ORG_ID=<the org to scope every call to> \
 uv run devpulse-mcp
 ```
 
+## Running in production mode
+
+```bash
+make prod-up       # builds the images and starts the stack
+make prod-logs     # tail logs (SERVICE=api to follow one service)
+make prod-down     # stop it, keeping volumes
+```
+
+This runs `docker-compose.yml` with `docker-compose.prod.yml` on top. Compose refuses to start unless `.env` sets all four of these:
+
+- `SECURITY_JWT_SECRET`, at least 32 characters
+- `POSTGRES_PASSWORD`, at least 16 characters
+- `REDIS_PASSWORD`, at least 16 characters
+- `ANTHROPIC_API_KEY`
+
+The app also rejects weak or placeholder values when `APP_ENV=prod`. Use URL-safe secrets such as `openssl rand -hex 32`, because the Postgres connection string is built with the password inside it.
+
+Only the web container is published, on `WEB_PORT` (default 8080). It is nginx: it serves the frontend and proxies `/api/` to the API. `/docs`, `/metrics`, `/healthz` and `/readyz` are not reachable through it. Nginx overwrites `X-Forwarded-For` with the address it sees, so clients cannot spoof their IP. Once a trusted TLS proxy sits in front, enable the commented `real_ip` block in `frontend/nginx/default.conf` so the original client address survives. Postgres, Redis and the API publish nothing in this mode.
+
+Migrations run in a one-shot `migrate` service that executes `alembic upgrade head`. The API and the worker start only after it succeeds, so a failed migration leaves them down instead of running against the wrong schema.
+
+## Observability
+
+The monitoring stack is optional and runs next to the app: Prometheus for metrics, Tempo for traces, Loki for logs, Alloy to ship container logs, and Grafana to look at all of it.
+
+```bash
+GRAFANA_ADMIN_PASSWORD=... make obs-up        # dev stack plus monitoring
+make prod-obs-up                              # production stack plus monitoring
+make obs-down                                 # or prod-obs-down
+```
+
+Grafana is at http://127.0.0.1:3000, user `admin`, password from `GRAFANA_ADMIN_PASSWORD`. The variable has no default, and the down targets need it set too, because Compose reads the whole file before it stops anything. Grafana binds to 127.0.0.1 only. On a server, reach it through a tunnel:
+
+```bash
+ssh -L 3000:127.0.0.1:3000 user@host
+```
+
+The "DevPulse overview" dashboard has these panels:
+
+- **HTTP:** request rate, 5xx ratio, in-flight requests, and p50, p95 and p99 latency by route.
+- **AI and similarity:** Anthropic calls by outcome and their latency, similar-incident requests by outcome, and similar query duration.
+- **Worker:** whether the embedding model is loaded, index jobs by outcome, embed duration, and reconcile runs and indexed counts.
+- **Process:** CPU and resident memory.
+- **Logs:** log volume by service, with the log stream below it.
+
+Prometheus also evaluates alert rules from `infrastructure/observability/prometheus/alerts.yml`: a high 5xx ratio, high API latency, high latency on the AI routes, the API or worker being down, the worker model not loading, failing index jobs, and a high Anthropic error ratio. They show up in Grafana. Nothing is notified yet, so nobody gets paged when one fires.
+
+Every request carries a request ID. In dev, logs are console text and `request_id` and `trace_id` appear as `key=value`. With any `APP_ENV` other than `local`, including `prod`, they are JSON.
+
+The metrics endpoint is on by default (`OBSERVABILITY_METRICS_ENABLED`), and the worker serves its own on `OBSERVABILITY_WORKER_METRICS_PORT` (default 9101). Metrics assume one process per container. Running several uvicorn workers in one container would need Prometheus multiprocess mode, which is not set up.
+
+**Log shipping and the Docker socket.** Alloy reads container logs through the Docker API, so the stack mounts `/var/run/docker.sock` into it. The mount is read-only, runs as root, and Alloy only ships containers from this Compose project. A read-only mount still allows Docker API calls, so treat Alloy as having root on the host, and do not run this stack on a machine where that is not acceptable. The alternative is to read `/var/lib/docker/containers` directly. That does not work on Docker Desktop, where those files live inside a VM, and the files carry no Compose labels to filter on. [ADR 0007](docs/adr/0007-self-hosted-observability.md) has the reasoning.
+
+**Tracing.** Set `OTEL_EXPORTER_OTLP_ENDPOINT` and the API and worker export traces over OTLP/HTTP. The observability compose file sets it to `http://tempo:4318` for both. `OBSERVABILITY_OTEL_SAMPLE_RATIO` (0 to 1, default 1) controls how many traces are kept. Query strings are stripped from span URLs.
+
+**Sentry.** Set `SENTRY_DSN` to report errors. DevPulse sends no user info, cookies, headers or request bodies, and every event goes through a scrubber before it leaves the process.
+
+## CI
+
+CI runs backend lint, types and tests, then frontend lint, types, tests and build. It also builds both images, runs `promtool` over the Prometheus config and alert rules, and runs `infrastructure/ci/smoke.sh`, which brings up the production stack in an isolated Compose project and checks it end to end. You can run the same script locally with `bash infrastructure/ci/smoke.sh`.
+
 ## Similar incidents
 
 Open an incident and DevPulse shows the three past incidents in your org that look most like it. Three things use the same lookup: the panel on the incident page, `GET /organizations/{org_id}/incidents/{incident_id}/similar`, and a `find_similar_incidents` tool on the MCP server. Triage and postmortem prompts also get a short, clearly labeled section with close matches. The prompt tells Claude that matches may not share a cause, and a match only reaches a prompt if it clears a stricter floor than the panel does.
@@ -229,7 +290,7 @@ These numbers describe this machine and this seed, not a production SLA; rerun `
 | Phase 1 | Core backend (auth through incidents) | Done |
 | Phase 2 | AI layer (Claude triage, MCP, similar incidents) | Done: triage, postmortems, the MCP server, and similar-incident search are shipped |
 | Phase 3 | Frontend | Done: auth, org switching, services, incidents, alert rules/events, metrics, AI triage/postmortems, and org members are all shipped |
-| Phase 4 | Production infrastructure (AWS) | In progress: pagination, rate limiting, Claude timeouts/retries, and the prod secret guard are shipped; deployment and observability are next |
+| Phase 4 | Production infrastructure | In progress: pagination, rate limiting, Claude timeouts/retries, the prod secret guard, the production container and compose file, CI for the frontend and both images, metrics, tracing, request IDs, and the monitoring stack are shipped; hosting and deployment, and alert notifications, are next |
 | Phase 5 | Polish, docs, demo | Not started |
 
 See [docs/adr/](docs/adr) for the architecture decision records behind these choices.
