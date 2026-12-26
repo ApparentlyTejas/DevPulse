@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterator
 from typing import Any
 
@@ -54,6 +55,27 @@ def test_error_reporting_off_without_dsn() -> None:
     assert configure_error_reporting(Settings(observability=ObservabilitySettings())) is False
 
 
+def test_error_reporting_collects_no_pii_and_warns_nothing() -> None:
+    settings = Settings(
+        observability=ObservabilitySettings.model_validate({"SENTRY_DSN": "http://k@localhost:1/1"})
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert configure_error_reporting(settings)
+    try:
+        client = sentry_sdk.get_client()
+        collected = client.options["data_collection"]
+        assert not client.should_send_default_pii()
+        assert collected["user_info"] is False
+        assert collected["cookies"]["mode"] == "off"
+        assert collected["http_headers"]["request"]["mode"] == "off"
+        assert collected["http_bodies"] == []
+        assert collected["url_query_params"]["mode"] == "off"
+    finally:
+        sentry_sdk.get_client().close()
+        sentry_sdk.init()
+
+
 @pytest.fixture
 def sentry_capture() -> Iterator[_Capture]:
     holder: list[_Capture] = []
@@ -96,4 +118,55 @@ async def test_unhandled_route_error_is_captured_once_and_scrubbed(
     assert len(sentry_capture.events) == 1
     event = sentry_capture.events[0]
     assert event["exception"]["values"][0]["type"] == "RuntimeError"
-    assert event["request"]["headers"]["authorization"] == "[Filtered]"
+    # Header collection is off, and scrub_event is the second layer if it ever turns on.
+    assert "Bearer" not in str(event["request"].get("headers", {}))
+
+
+@pytest.fixture
+def worker_ctx() -> dict[str, Any]:
+    return {"session_factory": None, "embedding_settings": None, "job_try": 5}
+
+
+async def _run_job(monkeypatch: pytest.MonkeyPatch, outcome: Any, ctx: dict[str, Any]) -> None:
+    from app.workers import settings as worker
+
+    async def fake_index(*_a: Any, **_k: Any) -> Any:
+        return outcome
+
+    monkeypatch.setattr(worker, "index_incident", fake_index)
+    await worker.index_incident_job(ctx, "00000000-0000-0000-0000-000000000001")
+
+
+async def test_failed_job_is_captured_once(
+    monkeypatch: pytest.MonkeyPatch, sentry_capture: _Capture, worker_ctx: dict[str, Any]
+) -> None:
+    from app.modules.similarity.indexing import IndexOutcome
+
+    with pytest.raises(RuntimeError):
+        await _run_job(monkeypatch, IndexOutcome.ERROR, worker_ctx)
+    sentry_sdk.flush()
+    assert len(sentry_capture.events) == 1
+
+
+async def test_retry_is_not_captured(
+    monkeypatch: pytest.MonkeyPatch, sentry_capture: _Capture, worker_ctx: dict[str, Any]
+) -> None:
+    from arq import Retry
+
+    from app.modules.similarity.indexing import IndexOutcome
+
+    with pytest.raises(Retry):
+        await _run_job(monkeypatch, IndexOutcome.NOT_READY, worker_ctx)
+    sentry_sdk.flush()
+    assert sentry_capture.events == []
+
+
+async def test_model_failed_is_captured_once(
+    monkeypatch: pytest.MonkeyPatch, sentry_capture: _Capture, worker_ctx: dict[str, Any]
+) -> None:
+    from app.modules.similarity.indexing import IndexOutcome
+
+    await _run_job(monkeypatch, IndexOutcome.MODEL_FAILED, worker_ctx)
+    sentry_sdk.flush()
+    assert len(sentry_capture.events) == 1
+    assert sentry_capture.events[0]["level"] == "error"

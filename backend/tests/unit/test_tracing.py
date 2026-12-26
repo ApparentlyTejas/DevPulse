@@ -155,3 +155,68 @@ def test_log_lines_carry_trace_id(exporter: InMemorySpanExporter) -> None:
         out = add_trace_context(None, "info", {"event": "x"})
     assert re.fullmatch(r"[0-9a-f]{32}", out["trace_id"])
     assert re.fullmatch(r"[0-9a-f]{16}", out["span_id"])
+
+
+async def test_query_string_not_recorded_on_server_span(
+    traced: AsyncClient, exporter: InMemorySpanExporter
+) -> None:
+    await traced.get("/items/1?token=abc123")
+    spans = exporter.get_finished_spans()
+    assert spans
+    assert not [
+        (s.name, k) for s in spans for k, v in (s.attributes or {}).items() if "abc123" in str(v)
+    ]
+
+
+async def test_query_string_not_recorded_on_httpx_span(exporter: InMemorySpanExporter) -> None:
+    from httpx import MockTransport, Response
+
+    provider = TracerProvider()
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from app.observability.tracing import _StripQueryExporter
+
+    provider.add_span_processor(SimpleSpanProcessor(_StripQueryExporter(exporter)))
+    async with AsyncClient(transport=MockTransport(lambda r: Response(200))) as client:
+        HTTPXClientInstrumentor.instrument_client(client, tracer_provider=provider)
+        await client.get("http://upstream.invalid/a?token=abc123")
+    spans = exporter.get_finished_spans()
+    assert spans
+    assert not [
+        (s.name, k) for s in spans for k, v in (s.attributes or {}).items() if "abc123" in str(v)
+    ]
+
+
+async def test_exclusion_is_anchored_to_exact_paths(
+    traced: AsyncClient, exporter: InMemorySpanExporter
+) -> None:
+    await traced.get("/healthz")
+    assert exporter.get_finished_spans() == ()
+    await traced.get("/foo/metrics-x")
+    assert any(s.kind is trace.SpanKind.SERVER for s in exporter.get_finished_spans())
+
+
+def test_job_span_retry_is_not_an_error_but_failure_is(exporter: InMemorySpanExporter) -> None:
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from app.observability.tracing import job_span
+
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    class ControlError(Exception):
+        pass
+
+    with (
+        pytest.raises(ControlError),
+        job_span("retry_job", control_flow=(ControlError,), tracer_provider=provider),
+    ):
+        raise ControlError
+    with pytest.raises(RuntimeError), job_span("fail_job", tracer_provider=provider):
+        raise RuntimeError("bad")
+
+    by_name = {s.name: s for s in exporter.get_finished_spans()}
+    assert by_name["retry_job"].status.status_code is StatusCode.UNSET
+    assert not by_name["retry_job"].events
+    assert by_name["fail_job"].status.status_code is StatusCode.ERROR
+    assert any(e.name == "exception" for e in by_name["fail_job"].events)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
@@ -43,6 +44,10 @@ from tests.similarity_fakes import InlineJobQueue, make_ready_runtime
 # ---------------------------------------------------------------------------
 # Session-scoped containers (spin up once per test run)
 # ---------------------------------------------------------------------------
+
+
+# Keeps the Sentry SDK from printing its setup hint into test output.
+os.environ.setdefault("SENTRY_AGENT_HINTS", "0")
 
 
 @pytest.fixture(scope="session")

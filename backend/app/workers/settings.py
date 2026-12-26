@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
+import sentry_sdk
 import structlog
 from arq import Retry, cron
 from arq.connections import RedisSettings
@@ -32,11 +35,24 @@ NOT_READY_DEFER_SECONDS = 30
 ERROR_DEFER_SECONDS = 15
 
 
+@contextmanager
+def _job(name: str) -> Iterator[None]:
+    """Span plus Sentry capture for a job. Retry is normal control flow, not a failure."""
+    with job_span(name, control_flow=(Retry,)):
+        try:
+            yield
+        except Retry:
+            raise
+        except Exception as exc:
+            sentry_sdk.capture_exception(exc)
+            raise
+
+
 async def index_incident_job(
     ctx: dict[str, Any], incident_id: str, request_id: str | None = None
 ) -> str:
     # Carry the enqueuing request's ID so its log lines and the job's can be joined.
-    with job_span("index_incident_job"):
+    with _job("index_incident_job"):
         if request_id is None:
             return await _index_incident(ctx, incident_id)
         with structlog.contextvars.bound_contextvars(request_id=request_id):
@@ -59,11 +75,13 @@ async def _index_incident(ctx: dict[str, Any], incident_id: str) -> str:
     if outcome is IndexOutcome.MODEL_FAILED:
         # The model never loaded; retrying cannot help. Fail loudly, once.
         logger.error("similarity.index_model_failed", incident_id=incident_id)
+        # Nothing is raised on this path, so report it explicitly (once).
+        sentry_sdk.capture_message("similarity model failed to load", level="error")
     return outcome.value
 
 
 async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int | bool]:
-    with job_span("reconcile_job"):
+    with _job("reconcile_job"):
         result = await reconcile(ctx["session_factory"], ctx["embedding_settings"])
     return {
         "found": result.found,

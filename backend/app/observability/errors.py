@@ -35,7 +35,17 @@ def configure_error_reporting(settings: Settings) -> bool:
         return False
     sentry_sdk.init(
         dsn=dsn.get_secret_value(),
-        send_default_pii=False,
+        # Collect nothing optional. `send_default_pii` is deprecated in favor of this.
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "database_query_data": False,
+            "queues": False,
+            "stack_frame_variables": False,
+        },
         before_send=scrub_event,
         environment=settings.app_env,
         release=__version__,
