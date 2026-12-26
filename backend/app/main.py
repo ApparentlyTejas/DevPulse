@@ -24,7 +24,9 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
+from app.observability.errors import configure_error_reporting
 from app.observability.http import REQUEST_ID_HEADER, RequestContextMiddleware
+from app.observability.tracing import API_SERVICE_NAME, configure_tracing
 from app.workers.queue import arq_redis_settings
 from app.workers.serialization import job_deserializer, job_serializer
 
@@ -72,6 +74,7 @@ def _build_lifespan(
         )
 
         engine = create_engine(settings)
+        configure_tracing(settings, API_SERVICE_NAME, engine=engine)
         sessionmaker = build_sessionmaker(engine)
         app.state.db_engine = engine
         app.state.db_sessionmaker = sessionmaker
@@ -127,6 +130,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # and answers the bare path with a 307, which Prometheus would not follow.
         app.add_route("/metrics", make_asgi_app())
     app.include_router(api_router, prefix=settings.api.v1_prefix)
+
+    configure_error_reporting(settings)
+    # Last, so the server span wraps every other middleware. The engine is built in the
+    # lifespan, so SQLAlchemy is instrumented there.
+    configure_tracing(settings, API_SERVICE_NAME, app=app)
 
     return app
 

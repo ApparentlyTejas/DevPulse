@@ -16,7 +16,9 @@ from app.db.engine import create_engine
 from app.db.session import build_sessionmaker
 from app.modules.similarity.indexing import IndexOutcome, index_incident, reconcile
 from app.modules.similarity.runtime import build_fastembed_runtime, get_runtime, set_runtime
+from app.observability.errors import configure_error_reporting
 from app.observability.metrics import MODEL_READY, start_worker_metrics_server
+from app.observability.tracing import WORKER_SERVICE_NAME, configure_tracing, job_span
 from app.workers.queue import arq_redis_settings
 from app.workers.serialization import job_deserializer, job_serializer
 
@@ -34,10 +36,11 @@ async def index_incident_job(
     ctx: dict[str, Any], incident_id: str, request_id: str | None = None
 ) -> str:
     # Carry the enqueuing request's ID so its log lines and the job's can be joined.
-    if request_id is None:
-        return await _index_incident(ctx, incident_id)
-    with structlog.contextvars.bound_contextvars(request_id=request_id):
-        return await _index_incident(ctx, incident_id)
+    with job_span("index_incident_job"):
+        if request_id is None:
+            return await _index_incident(ctx, incident_id)
+        with structlog.contextvars.bound_contextvars(request_id=request_id):
+            return await _index_incident(ctx, incident_id)
 
 
 async def _index_incident(ctx: dict[str, Any], incident_id: str) -> str:
@@ -60,7 +63,8 @@ async def _index_incident(ctx: dict[str, Any], incident_id: str) -> str:
 
 
 async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int | bool]:
-    result = await reconcile(ctx["session_factory"], ctx["embedding_settings"])
+    with job_span("reconcile_job"):
+        result = await reconcile(ctx["session_factory"], ctx["embedding_settings"])
     return {
         "found": result.found,
         "indexed": result.indexed,
@@ -73,7 +77,9 @@ async def startup(ctx: dict[str, Any]) -> None:
     # First, so Prometheus sees the worker up (model_ready 0) during a long model load.
     if settings.observability.metrics_enabled:
         start_worker_metrics_server(settings.observability.worker_metrics_port)
+    configure_error_reporting(settings)
     engine = create_engine(settings)
+    configure_tracing(settings, WORKER_SERVICE_NAME, engine=engine)
     ctx["engine"] = engine
     ctx["session_factory"] = build_sessionmaker(engine)
     ctx["embedding_settings"] = settings.embeddings

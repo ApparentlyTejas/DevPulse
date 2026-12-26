@@ -14,6 +14,8 @@ from typing import Any, cast
 
 import structlog
 
+from app.observability.tracing import add_trace_context
+
 
 def configure_logging(*, log_level: str = "INFO", json_logs: bool = True) -> None:
     """Configure stdlib logging + structlog.
@@ -33,6 +35,7 @@ def configure_logging(*, log_level: str = "INFO", json_logs: bool = True) -> Non
     # Shared processors run for every log call.
     shared_processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
+        add_trace_context,
         structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),

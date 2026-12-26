@@ -10,7 +10,9 @@ import re
 import time
 from uuid import uuid4
 
+import sentry_sdk
 import structlog
+from opentelemetry import trace
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.logging import get_logger
@@ -72,13 +74,19 @@ class RequestContextMiddleware:
         try:
             try:
                 await self.app(scope, receive, send_wrapper)
-            except Exception:
+            except Exception as exc:
                 if response_started:
                     raise
                 # ServerErrorMiddleware sits outside this one, so its 500 would carry no
                 # request ID. Answer here instead, and do not re-raise: that would make it
                 # try to send a second response.
                 logger.exception("http.unhandled_error", method=scope["method"])
+                # Nothing outside this layer sees the exception, so tell the span and Sentry
+                # here. Both calls are no-ops when tracing or error reporting is off.
+                span = trace.get_current_span()
+                span.record_exception(exc)
+                span.set_status(trace.StatusCode.ERROR)
+                sentry_sdk.capture_exception(exc)
                 status = 500
                 await send_wrapper(
                     {
