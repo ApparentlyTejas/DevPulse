@@ -27,6 +27,10 @@ def _build_app() -> FastAPI:
         structlog.get_logger().info("route.event")
         return {"id": item_id}
 
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("secret internal detail")
+
     @app.get("/ping")
     async def ping() -> dict[str, str]:
         structlog.get_logger().info("route.event")
@@ -168,3 +172,42 @@ def test_sample_ratio_is_bounded() -> None:
         ObservabilitySettings(otel_sample_ratio=1.5)
     with pytest.raises(ValidationError):
         ObservabilitySettings(otel_sample_ratio=-0.1)
+
+
+@pytest.mark.parametrize(
+    ("candidate", "kept"),
+    [
+        ("a" * 64, True),
+        ("a" * 65, False),
+        ("a" * 8, True),
+        ("a" * 7, False),
+        ("abcd.1234.efgh", False),
+        ("abcd_1234_efgh", False),
+    ],
+    ids=["64", "65", "8", "7", "dot", "underscore"],
+)
+async def test_request_id_boundaries(client: AsyncClient, candidate: str, kept: bool) -> None:
+    resp = await client.get("/ping", headers={REQUEST_ID_HEADER: candidate})
+    assert (resp.headers[REQUEST_ID_HEADER] == candidate) is kept
+
+
+async def test_unhandled_error_keeps_request_id_and_logs() -> None:
+    # Registered like create_app does, so Starlette's ServerErrorMiddleware is outside it.
+    app = _build_app()
+    app.add_middleware(RequestContextMiddleware)
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        with _capture() as logs:
+            resp = await c.get("/boom", headers={REQUEST_ID_HEADER: "abcd-1234-efgh"})
+    assert resp.status_code == 500
+    assert resp.headers[REQUEST_ID_HEADER] == "abcd-1234-efgh"
+    assert "secret internal detail" not in resp.text
+    assert resp.json() == {"detail": "Internal Server Error"}
+    access = [e for e in logs if e["event"] == "http.request"]
+    assert len(access) == 1
+    assert access[0]["status"] == 500
+    assert access[0]["request_id"] == "abcd-1234-efgh"
+    errors = [e for e in logs if e["event"] == "http.unhandled_error"]
+    assert len(errors) == 1
+    assert errors[0]["request_id"] == "abcd-1234-efgh"
+    assert errors[0]["exc_info"]

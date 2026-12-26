@@ -19,8 +19,11 @@ REQUEST_ID_HEADER = "X-Request-ID"
 UNMATCHED_ROUTE = "unmatched"
 
 _HEADER_KEY = REQUEST_ID_HEADER.lower().encode()
-# Inbound IDs are echoed and logged, so accept only a conservative shape.
-_VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{8,128}")
+# Inbound IDs are echoed and logged, so accept only a conservative shape. Matches
+# the nginx rule in front of the API, so both layers agree.
+_VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+
+_ERROR_BODY = b'{"detail":"Internal Server Error"}'
 
 logger = get_logger(__name__)
 
@@ -47,11 +50,13 @@ class RequestContextMiddleware:
         request_id = _request_id_from(scope)
         tokens = structlog.contextvars.bind_contextvars(request_id=request_id)
         status = 500
+        response_started = False
         start = time.perf_counter()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status = message["status"]
                 headers = [(k, v) for k, v in message["headers"] if k.lower() != _HEADER_KEY]
                 headers.append((_HEADER_KEY, request_id.encode()))
@@ -59,7 +64,27 @@ class RequestContextMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, send_wrapper)
+            try:
+                await self.app(scope, receive, send_wrapper)
+            except Exception:
+                if response_started:
+                    raise
+                # ServerErrorMiddleware sits outside this one, so its 500 would carry no
+                # request ID. Answer here instead, and do not re-raise: that would make it
+                # try to send a second response.
+                logger.exception("http.unhandled_error", method=scope["method"])
+                status = 500
+                await send_wrapper(
+                    {
+                        "type": "http.response.start",
+                        "status": 500,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(_ERROR_BODY)).encode()),
+                        ],
+                    }
+                )
+                await send_wrapper({"type": "http.response.body", "body": _ERROR_BODY})
         finally:
             duration_ms = int((time.perf_counter() - start) * 1000)
             route = getattr(scope.get("route"), "path", None) or UNMATCHED_ROUTE
