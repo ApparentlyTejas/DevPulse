@@ -1,0 +1,77 @@
+# =============================================================================
+# DevPulse production overlay. Not auto-loaded. Use it as
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# (or `make prod-up`). Only the web container publishes a port; it serves the
+# SPA and proxies /api/ to the API over the compose network.
+# =============================================================================
+
+x-prod-secrets: &prod-secrets
+  APP_ENV: prod
+  SECURITY_JWT_SECRET: ${SECURITY_JWT_SECRET:?set SECURITY_JWT_SECRET in .env}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+
+services:
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: devpulse-web:local
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - devpulse
+
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+
+  redis:
+    ports: !reset []
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+
+  # One-shot schema migration. The API and worker wait for it to succeed.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: devpulse-backend:local
+    container_name: devpulse-migrate
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - .env
+    environment:
+      <<: *prod-secrets
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - devpulse
+
+  api:
+    ports: !reset []
+    environment:
+      <<: *prod-secrets
+      EMBEDDINGS_ENABLED: ${EMBEDDINGS_ENABLED:-true}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    environment:
+      <<: *prod-secrets
+      EMBEDDINGS_ENABLED: ${EMBEDDINGS_ENABLED:-true}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
