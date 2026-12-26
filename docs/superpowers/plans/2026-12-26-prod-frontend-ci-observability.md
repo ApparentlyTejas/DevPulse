@@ -329,7 +329,7 @@
   - Plain sentences that sound human-written, with no filler.
 - [ ] **Step 2: `.env.example`.** Add commented `WEB_PORT`, `GRAFANA_ADMIN_PASSWORD`, `OBSERVABILITY_METRICS_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OBSERVABILITY_OTEL_SAMPLE_RATIO` and `SENTRY_DSN`, one line each on what they do.
 - [ ] **Step 3: ADR 0007.** Write context, decision, alternatives (in-app only, Grafana Cloud), consequences (RAM, single-process metrics, the log shipping trade-off as built in Task 7), and the date 2026-12-26. Match the format of ADRs 0005 and 0006.
-- [ ] **Step 4: Verify.** `grep -rn '—' README.md .env.example docs/adr/0007*` returns nothing.
+- [ ] **Step 4: Verify.** `grep -rnP '\x{2014}' README.md .env.example docs/adr/0007*` (the em dash character) returns nothing.
 - [ ] **Step 5: Commit** with subject "Document production mode and the observability stack".
 
 ---
