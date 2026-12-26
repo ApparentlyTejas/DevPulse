@@ -44,6 +44,9 @@ def create_engine(settings: Settings) -> AsyncEngine:
         max_overflow=10,
         pool_pre_ping=True,
         pool_recycle=1800,
+        # Statement errors would otherwise carry bound values (emails, hashes) into logs,
+        # traces and error reports.
+        hide_parameters=not settings.app_debug,
         # `future=True` is the default in SQLA 2.0; spelled out for clarity.
         future=True,
     )

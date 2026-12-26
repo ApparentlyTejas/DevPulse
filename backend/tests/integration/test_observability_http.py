@@ -47,6 +47,24 @@ async def test_unknown_paths_share_unmatched(client: AsyncClient) -> None:
     assert "xyz123" not in body
 
 
+async def test_unknown_methods_share_other(client: AsyncClient) -> None:
+    def methods() -> set[str]:
+        return {
+            s.labels["method"]
+            for m in REGISTRY.collect()
+            if m.name in ("http_requests", "http_request_duration_seconds")
+            for s in m.samples
+            if "method" in s.labels
+        }
+
+    await client.request("ZZTOP1", "/api/v1/x")
+    await client.request("ZZTOP2", "/api/v1/x")
+    seen = methods()
+    assert "OTHER" in seen
+    assert not any(m.startswith("ZZTOP") for m in seen)
+    assert seen <= {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"}
+
+
 async def test_metrics_endpoint_serves_text(client: AsyncClient) -> None:
     resp = await client.get("/metrics")
     assert resp.status_code == 200

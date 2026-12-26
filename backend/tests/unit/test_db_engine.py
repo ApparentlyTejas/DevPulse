@@ -55,3 +55,23 @@ def test_create_engine_uses_postgres_settings_dsn() -> None:
     assert engine.url.host == "custom-host"
     assert engine.url.port == 6543
     assert engine.url.database == "custom_db"
+
+
+def test_create_engine_hides_sql_parameters_unless_debug() -> None:
+    assert create_engine(_settings()).sync_engine.hide_parameters is True
+    assert create_engine(_settings(app_debug=True)).sync_engine.hide_parameters is False
+
+
+def test_db_error_text_has_no_parameter_values() -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    engine = create_engine(_settings())
+    err = DBAPIError.instance(
+        "INSERT INTO users (email, password_hash) VALUES ($1, $2)",
+        ("victim@example.com", "$argon2id$secret"),
+        Exception("duplicate key"),
+        Exception,
+        hide_parameters=engine.sync_engine.hide_parameters,
+    )
+    assert "victim@example.com" not in str(err)
+    assert "argon2id" not in str(err)

@@ -122,6 +122,38 @@ async def test_unhandled_route_error_is_captured_once_and_scrubbed(
     assert "Bearer" not in str(event["request"].get("headers", {}))
 
 
+async def test_expected_503_is_not_reported(sentry_capture: _Capture) -> None:
+    from fastapi import HTTPException
+
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+
+    @app.get("/indexing")
+    async def indexing() -> None:
+        raise HTTPException(status_code=503, detail="still being indexed")
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("kaboom")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t"
+    ) as client:
+        assert (await client.get("/indexing")).status_code == 503
+        sentry_sdk.flush()
+        assert sentry_capture.events == []
+        assert (await client.get("/boom")).status_code == 500
+    sentry_sdk.flush()
+    assert len(sentry_capture.events) == 1
+
+
+def test_default_denylist_scrubber_runs_in_scrub_event() -> None:
+    event = {"extra": {"password": "hunter2", "note": "ok"}}
+    out = scrub_event(event, {})
+    assert out["extra"]["password"] != "hunter2"  # noqa: S105
+    assert out["extra"]["note"] == "ok"
+
+
 @pytest.fixture
 def worker_ctx() -> dict[str, Any]:
     return {"session_factory": None, "embedding_settings": None, "job_try": 5}

@@ -27,6 +27,10 @@ _HEADER_KEY = REQUEST_ID_HEADER.lower().encode()
 # the nginx rule in front of the API, so both layers agree.
 _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 
+# Method is client-controlled, so anything outside the standard set shares one label value.
+_KNOWN_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+OTHER_METHOD = "OTHER"
+
 _ERROR_BODY = b'{"detail":"Internal Server Error"}'
 
 logger = get_logger(__name__)
@@ -52,6 +56,7 @@ class RequestContextMiddleware:
             return
 
         # Scrapes are not traffic worth counting, and would add a series per scrape.
+        method = scope["method"] if scope["method"] in _KNOWN_METHODS else OTHER_METHOD
         record_metrics = scope["path"] != METRICS_PATH
         if record_metrics:
             metrics.HTTP_IN_PROGRESS.inc()
@@ -80,7 +85,7 @@ class RequestContextMiddleware:
                 # ServerErrorMiddleware sits outside this one, so its 500 would carry no
                 # request ID. Answer here instead, and do not re-raise: that would make it
                 # try to send a second response.
-                logger.exception("http.unhandled_error", method=scope["method"])
+                logger.exception("http.unhandled_error", method=method)
                 # Nothing outside this layer sees the exception, so tell the span and Sentry
                 # here. Both calls are no-ops when tracing or error reporting is off.
                 span = trace.get_current_span()
@@ -105,12 +110,12 @@ class RequestContextMiddleware:
             route = getattr(scope.get("route"), "path", None) or UNMATCHED_ROUTE
             if record_metrics:
                 metrics.HTTP_IN_PROGRESS.dec()
-                metrics.HTTP_REQUESTS.labels(scope["method"], route, str(status)).inc()
-                metrics.HTTP_DURATION.labels(scope["method"], route).observe(elapsed)
+                metrics.HTTP_REQUESTS.labels(method, route, str(status)).inc()
+                metrics.HTTP_DURATION.labels(method, route).observe(elapsed)
             client = scope.get("client")
             logger.info(
                 "http.request",
-                method=scope["method"],
+                method=method,
                 route=route,
                 status=status,
                 duration_ms=duration_ms,
