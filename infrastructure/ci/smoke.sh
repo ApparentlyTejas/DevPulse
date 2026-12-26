@@ -107,7 +107,7 @@ BODY="$TMP/body"
 
 # get PATH: stores headers and body, prints the status code.
 get() { curl -sS -o "$BODY" -D "$HDRS" -w '%{http_code}' "$BASE$1"; }
-header() { grep -i "^$1:" "$HDRS" | head -n1 | tr -d '\r'; }
+header() { awk -v h="$1" 'tolower($0) ~ "^" tolower(h) ":" && !seen { sub(/\r$/, ""); print; seen = 1 }' "$HDRS"; }
 
 code=$(get /)
 [ "$code" = 200 ] || fail "/ returned $code"
@@ -126,7 +126,8 @@ pass "deep link returns the SPA"
 
 code=$(get /api/v1/nope)
 [ "$code" = 404 ] || fail "/api/v1/nope returned $code"
-header content-type | grep -qi 'application/json' || fail "/api/v1/nope is not JSON"
+ctype=$(header content-type)
+grep -qi 'application/json' <<<"$ctype" || fail "/api/v1/nope is not JSON"
 grep -qi '<html' "$BODY" && fail "/api/v1/nope returned HTML"
 [ -n "$(header X-Request-ID)" ] || fail "no X-Request-ID on an /api/ response"
 pass "/api/v1/nope is a JSON 404 with X-Request-ID"
@@ -165,14 +166,18 @@ if not web:
 pass "only web publishes a host port"
 
 # Inside the compose network.
-compose exec -T api curl -fsS http://localhost:8000/metrics | grep -q http_requests_total \
+# Capture output first: `cmd | grep -q` under pipefail can fail on SIGPIPE.
+out=$(compose exec -T api curl -fsS http://localhost:8000/metrics) || fail "api /metrics unreachable"
+grep -q http_requests_total <<<"$out" \
   || fail "api /metrics lacks http_requests_total"
-compose exec -T api curl -fsS http://worker:9101/metrics | grep -q devpulse_index_jobs_total \
+out=$(compose exec -T api curl -fsS http://worker:9101/metrics) || fail "worker /metrics unreachable"
+grep -q devpulse_index_jobs_total <<<"$out" \
   || fail "worker /metrics lacks devpulse_index_jobs_total"
 pass "api and worker expose metrics inside the network"
 
 # Review focus 4: nginx must not cut off a slow AI request.
-compose exec -T web nginx -T 2>/dev/null | grep -q 'proxy_read_timeout 120s' \
+out=$(compose exec -T web nginx -T 2>/dev/null) || fail "nginx -T failed"
+grep -q 'proxy_read_timeout 120s' <<<"$out" \
   || fail "nginx proxy_read_timeout 120s not found"
 pass "nginx proxy_read_timeout is 120s"
 
