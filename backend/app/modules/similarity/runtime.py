@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from app.core.logging import get_logger
 from app.core.timing import elapsed_ms
+from app.observability import metrics
 
 if TYPE_CHECKING:
     from app.core.config import EmbeddingSettings
@@ -97,7 +98,8 @@ class SimilarityRuntime:
         if self._state is not RuntimeState.READY or embedder is None:
             raise SimilarityNotReadyError("similarity models are not ready")
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, embedder.embed, texts)
+        with metrics.EMBED_DURATION.time():
+            return await loop.run_in_executor(self._executor, embedder.embed, texts)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)

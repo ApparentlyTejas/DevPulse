@@ -18,6 +18,7 @@ Design notes:
 
 from __future__ import annotations
 
+import time
 from uuid import UUID
 
 import anthropic
@@ -31,6 +32,7 @@ from app.modules.incidents import service as incidents_service
 from app.modules.incidents.models import Incident, IncidentSeverity
 from app.modules.services.models import Service
 from app.modules.similarity.context import SimilarContext, similar_context_for_prompt
+from app.observability import metrics
 
 # Re-exported so callers only need to import from `ai.service` for the
 # errors they can expect, alongside the incident-lookup errors below.
@@ -40,6 +42,19 @@ OrgNotFoundError = incidents_service.OrgNotFoundError
 
 class AITriageError(Exception):
     """Raised when the Claude API call itself fails (network, auth, rate limit)."""
+
+
+def _record_ai(kind: str, outcome: str, start: float) -> None:
+    metrics.AI_REQUESTS.labels(kind, outcome).inc()
+    metrics.AI_DURATION.labels(kind).observe(time.perf_counter() - start)
+
+
+def _ai_outcome(exc: anthropic.APIError) -> str:
+    if isinstance(exc, anthropic.APITimeoutError):
+        return "timeout"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "rate_limited"
+    return "error"
 
 
 _TRIAGE_TOOL = {
@@ -130,6 +145,7 @@ async def _call_claude(
     settings: Settings, incident: Incident, service: Service | None, similar: list[SimilarContext]
 ) -> dict[str, object]:
     client = get_claude_client(settings)
+    start = time.perf_counter()
     try:
         response = await client.messages.create(
             model=settings.ai.model,
@@ -139,12 +155,15 @@ async def _call_claude(
             messages=[{"role": "user", "content": _build_prompt(incident, service, similar)}],
         )  # type: ignore[call-overload]  # SDK's Literal model union rejects our settings-driven model str
     except anthropic.APIError as exc:
+        _record_ai("triage", _ai_outcome(exc), start)
         raise AITriageError(str(exc)) from exc
 
     for block in response.content:
         if block.type == "tool_use" and block.name == "submit_triage":
+            _record_ai("triage", "ok", start)
             return dict(block.input)
 
+    _record_ai("triage", "error", start)
     raise AITriageError("Claude did not return a submit_triage tool call")
 
 
@@ -269,6 +288,7 @@ def _build_postmortem_prompt(
 
 async def _call_claude_text(settings: Settings, prompt: str) -> str:
     client = get_claude_client(settings)
+    start = time.perf_counter()
     try:
         response = await client.messages.create(
             model=settings.ai.model,
@@ -276,11 +296,14 @@ async def _call_claude_text(settings: Settings, prompt: str) -> str:
             messages=[{"role": "user", "content": prompt}],
         )
     except anthropic.APIError as exc:
+        _record_ai("postmortem", _ai_outcome(exc), start)
         raise AITriageError(str(exc)) from exc
 
     text_blocks = [block.text for block in response.content if block.type == "text"]
     if not text_blocks:
+        _record_ai("postmortem", "error", start)
         raise AITriageError("Claude did not return any text content")
+    _record_ai("postmortem", "ok", start)
     return "\n".join(text_blocks).strip()
 
 

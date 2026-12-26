@@ -14,9 +14,11 @@ import structlog
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.logging import get_logger
+from app.observability import metrics
 
 REQUEST_ID_HEADER = "X-Request-ID"
 UNMATCHED_ROUTE = "unmatched"
+METRICS_PATH = "/metrics"
 
 _HEADER_KEY = REQUEST_ID_HEADER.lower().encode()
 # Inbound IDs are echoed and logged, so accept only a conservative shape. Matches
@@ -47,6 +49,10 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Scrapes are not traffic worth counting, and would add a series per scrape.
+        record_metrics = scope["path"] != METRICS_PATH
+        if record_metrics:
+            metrics.HTTP_IN_PROGRESS.inc()
         request_id = _request_id_from(scope)
         tokens = structlog.contextvars.bind_contextvars(request_id=request_id)
         status = 500
@@ -86,8 +92,13 @@ class RequestContextMiddleware:
                 )
                 await send_wrapper({"type": "http.response.body", "body": _ERROR_BODY})
         finally:
-            duration_ms = int((time.perf_counter() - start) * 1000)
+            elapsed = time.perf_counter() - start
+            duration_ms = int(elapsed * 1000)
             route = getattr(scope.get("route"), "path", None) or UNMATCHED_ROUTE
+            if record_metrics:
+                metrics.HTTP_IN_PROGRESS.dec()
+                metrics.HTTP_REQUESTS.labels(scope["method"], route, str(status)).inc()
+                metrics.HTTP_DURATION.labels(scope["method"], route).observe(elapsed)
             client = scope.get("client")
             logger.info(
                 "http.request",

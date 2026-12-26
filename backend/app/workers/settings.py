@@ -16,6 +16,7 @@ from app.db.engine import create_engine
 from app.db.session import build_sessionmaker
 from app.modules.similarity.indexing import IndexOutcome, index_incident, reconcile
 from app.modules.similarity.runtime import build_fastembed_runtime, get_runtime, set_runtime
+from app.observability.metrics import MODEL_READY, start_worker_metrics_server
 from app.workers.queue import arq_redis_settings
 from app.workers.serialization import job_deserializer, job_serializer
 
@@ -69,11 +70,15 @@ async def reconcile_job(ctx: dict[str, Any]) -> dict[str, int | bool]:
 
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
+    # First, so Prometheus sees the worker up (model_ready 0) during a long model load.
+    if settings.observability.metrics_enabled:
+        start_worker_metrics_server(settings.observability.worker_metrics_port)
     engine = create_engine(settings)
     ctx["engine"] = engine
     ctx["session_factory"] = build_sessionmaker(engine)
     ctx["embedding_settings"] = settings.embeddings
     if settings.embeddings.enabled:
+        MODEL_READY.set(0)
         runtime = build_fastembed_runtime(settings.embeddings)
         set_runtime(runtime)
         runtime.start_loading()
@@ -90,6 +95,7 @@ async def startup(ctx: dict[str, Any]) -> None:
             set_runtime(None)
             await engine.dispose()
             raise RuntimeError("similarity model failed to load or verify; refusing to start")
+        MODEL_READY.set(1)
     logger.info("worker.startup", embeddings_enabled=settings.embeddings.enabled)
 
 

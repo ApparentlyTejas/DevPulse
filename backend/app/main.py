@@ -14,6 +14,7 @@ from arq.connections import ArqRedis
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from prometheus_client import make_asgi_app
 
 from app import __version__
 from app.api import api_router
@@ -121,6 +122,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Added after CORS so it is the outermost layer and sees every response.
     app.add_middleware(RequestContextMiddleware)
     _register_health_endpoints(app, settings)
+    if settings.observability.metrics_enabled:
+        # A route rather than `mount`: a mount at "/metrics" only matches "/metrics/..."
+        # and answers the bare path with a 307, which Prometheus would not follow.
+        app.add_route("/metrics", make_asgi_app())
     app.include_router(api_router, prefix=settings.api.v1_prefix)
 
     return app
