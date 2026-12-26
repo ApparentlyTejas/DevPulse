@@ -1,14 +1,7 @@
-"""Application settings.
+"""Application settings: the single boundary between the process environment and the app.
 
-Single boundary between the process environment and the rest of the app.
-Anywhere in the codebase that needs a config value imports `get_settings()`
-from this module. Nothing else reads `os.environ`.
-
-We use pydantic-settings with nested models so config is grouped by concern
-(api, security, postgres, redis, ai). Nested env vars use the `__` separator,
-e.g. `POSTGRES__HOST` overrides `postgres.host`. We also allow the flat
-`POSTGRES_HOST` style by setting `env_nested_delimiter="__"` and using
-explicit prefixed sub-models below.
+Nested env vars use `__` (`POSTGRES__HOST`), and the flat `POSTGRES_HOST` form works
+through each sub-model's prefix. Nothing else reads `os.environ`.
 """
 
 from __future__ import annotations
@@ -21,6 +14,15 @@ from pydantic import Field, SecretStr, computed_field, field_validator, model_va
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 AppEnv = Literal["local", "dev", "staging", "prod"]
+
+# Values that are public (defaults, docs), so never acceptable as a prod secret.
+_PLACEHOLDER_SECRETS = {"devpulse", "change-me", "change-me-to-a-long-random-string"}
+_MIN_DATASTORE_PASSWORD_LENGTH = 16
+_MIN_JWT_SECRET_LENGTH = 32
+
+
+def _is_weak(value: str, min_len: int) -> bool:
+    return value.lower() in _PLACEHOLDER_SECRETS or len(value) < min_len
 
 
 class APISettings(BaseSettings):
@@ -90,11 +92,23 @@ class RedisSettings(BaseSettings):
     host: str = "redis"
     port: int = 6379
     db: int = 0
+    # Optional so a bare local Redis (and the test containers) still work. Compose
+    # always sets one. Never put it in `url`, which can end up in logs.
+    password: SecretStr | None = None
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _empty_password_is_none(cls, value: object) -> object:
+        return None if value == "" else value
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def url(self) -> str:
+        """Connection URL without credentials; pass `password` separately."""
         return f"redis://{self.host}:{self.port}/{self.db}"
+
+    def password_value(self) -> str | None:
+        return self.password.get_secret_value() if self.password is not None else None
 
 
 class AISettings(BaseSettings):
@@ -102,10 +116,10 @@ class AISettings(BaseSettings):
 
     api_key: SecretStr = SecretStr("")
     model: str = "claude-sonnet-4-6"
-    # Per-org, per-minute cap shared across triage + postmortem generation —
+    # Per-org, per-minute cap shared across triage + postmortem generation:
     # both call the Claude API, so both draw from the same budget.
     rate_limit_per_minute: int = 20
-    # The SDK's own default read timeout is 600s — fine for a batch job, not
+    # The SDK's own default read timeout is 600s, fine for a batch job but not
     # for a request/response HTTP endpoint that's holding a DB session open
     # for the duration. 30s comfortably covers both triage (a short tool
     # call) and postmortem generation (a longer markdown document) without
@@ -115,6 +129,33 @@ class AISettings(BaseSettings):
     # default; kept explicit (rather than left as an implicit SDK default)
     # so a future SDK upgrade can't silently change our retry behavior.
     max_retries: int = 2
+
+
+class EmbeddingSettings(BaseSettings):
+    """Similar-incident retrieval settings (a local embedding model)."""
+
+    model_config = SettingsConfigDict(env_prefix="EMBEDDINGS_", extra="ignore")
+
+    enabled: bool = False
+    embed_model: str = "Qwen/Qwen3-Embedding-0.6B-Q"
+    cache_dir: str = ".model-cache"
+    top_k: int = 3
+    # Cosine similarity floors in [-1, 1]. Provisional until there is real data.
+    # min_score: panel floor, see evals/similarity/RESULTS.md for precision and coverage.
+    min_score: float = Field(default=0.55, ge=-1.0, le=1.0)
+    # prompt_min_score: prompt floor, see evals/similarity/RESULTS.md.
+    prompt_min_score: float = Field(default=0.65, ge=-1.0, le=1.0)
+    similar_rate_limit_per_minute: int = 60
+    ready_wait_seconds: float = 600.0
+    reconcile_batch_size: int = 100
+    reconcile_max_per_run: int = 1000
+    reconcile_time_budget_seconds: int = Field(default=240, gt=0)
+
+    @model_validator(mode="after")
+    def _prompt_threshold_not_below_panel(self) -> EmbeddingSettings:
+        if self.prompt_min_score < self.min_score:
+            raise ValueError("prompt_min_score must be >= min_score")
+        return self
 
 
 class Settings(BaseSettings):
@@ -144,6 +185,7 @@ class Settings(BaseSettings):
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     ai: AISettings = Field(default_factory=AISettings)
+    embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
 
     @property
     def is_production(self) -> bool:
@@ -151,26 +193,42 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _reject_placeholder_jwt_secret_in_prod(self) -> Settings:
-        """Refuse to start in prod with a weak or default-placeholder JWT secret.
+        """Refuse to start in prod with a weak or placeholder JWT secret.
 
-        `SecuritySettings.jwt_secret` defaults to the literal `"change-me"`,
-        and `.env.example` ships `change-me-to-a-long-random-string` as its
-        documented placeholder — both are public in the repo's source and
-        README. Anyone who's read either could forge valid access tokens
-        against any deployment that forgot to override this. Outside
-        `app_env == "prod"` (local/dev/staging) the placeholder is left
-        alone, since those environments are expected to use it.
+        The defaults and the `.env.example` placeholder are public, so anyone who
+        has read the repo could forge access tokens against a deployment that
+        forgot to override them.
+        """
+        if self.is_production and _is_weak(
+            self.security.jwt_secret.get_secret_value(), _MIN_JWT_SECRET_LENGTH
+        ):
+            raise ValueError(
+                "SECURITY_JWT_SECRET must be set to a real random value of at "
+                f"least {_MIN_JWT_SECRET_LENGTH} characters when APP_ENV=prod. "
+                "Refusing to start with the default/placeholder secret."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _reject_weak_datastore_passwords_in_prod(self) -> Settings:
+        """Refuse to start in prod with a missing, placeholder or short Redis/Postgres password.
+
+        Compose defaults both to `devpulse` for local use. The messages name the
+        variable only, never its value.
         """
         if not self.is_production:
             return self
-
-        secret = self.security.jwt_secret.get_secret_value()
-        if secret in {"change-me", "change-me-to-a-long-random-string"} or len(secret) < 32:
-            raise ValueError(
-                "SECURITY_JWT_SECRET must be set to a real random value of at "
-                "least 32 characters when APP_ENV=prod — refusing to start "
-                "with the default/placeholder secret."
-            )
+        for name, secret in (
+            ("REDIS_PASSWORD", self.redis.password),
+            ("POSTGRES_PASSWORD", self.postgres.password),
+        ):
+            value = secret.get_secret_value() if secret is not None else ""
+            if _is_weak(value, _MIN_DATASTORE_PASSWORD_LENGTH):
+                raise ValueError(
+                    f"{name} must be set to a random value of at least "
+                    f"{_MIN_DATASTORE_PASSWORD_LENGTH} characters when APP_ENV=prod; "
+                    "refusing to start with a missing or placeholder password."
+                )
         return self
 
 

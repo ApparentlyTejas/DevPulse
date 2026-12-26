@@ -32,6 +32,7 @@ def create_redis(settings: Settings) -> aioredis.Redis:
     # suppressed rather than widening this function's own signature.
     client = aioredis.from_url(  # type: ignore[no-untyped-call]
         settings.redis.url,
+        password=settings.redis.password_value(),
         encoding="utf-8",
         decode_responses=True,
         max_connections=20,

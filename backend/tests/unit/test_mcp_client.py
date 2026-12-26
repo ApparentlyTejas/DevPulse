@@ -171,6 +171,20 @@ async def test_list_postmortems() -> None:
     await client.aclose()
 
 
+async def test_find_similar_incidents() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == (
+            f"/api/v1/organizations/{ORG_ID}/incidents/{INCIDENT_ID}/similar"
+        )
+        return httpx.Response(200, json=[{"id": "1"}])
+
+    client = _client(handler)
+    result = await client.find_similar_incidents(INCIDENT_ID)
+    assert result == [{"id": "1"}]
+    await client.aclose()
+
+
 async def test_list_services() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == f"/api/v1/organizations/{ORG_ID}/services"

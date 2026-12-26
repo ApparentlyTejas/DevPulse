@@ -121,6 +121,12 @@ async def list_postmortems(incident_id: str) -> list[dict[str, Any]]:
 
 
 @mcp.tool(annotations=RO)
+async def find_similar_incidents(incident_id: str) -> list[dict[str, Any]]:
+    """Find up to 3 past incidents in the configured organization that look most like this one, best match first."""
+    return await get_client().find_similar_incidents(UUID(incident_id))
+
+
+@mcp.tool(annotations=RO)
 async def list_services() -> list[dict[str, Any]]:
     """List every service in the configured organization."""
     return await get_client().list_services()

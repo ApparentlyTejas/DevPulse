@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { listTriages, runTriage, type IncidentTriage } from "../lib/api/ai";
 import { ApiError } from "../lib/api/client";
+import { retryAfterHint } from "../lib/api/errors";
 
 export interface TriageHistoryProps {
   orgId: string;
@@ -17,9 +18,7 @@ export interface TriageHistoryProps {
 function describeRunTriageError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 429) {
-      return err.retryAfterSeconds != null
-        ? `Triage is rate-limited for this organization. Try again in ${err.retryAfterSeconds} seconds.`
-        : "Triage is rate-limited for this organization. Try again shortly.";
+      return `Triage is rate-limited for this organization. ${retryAfterHint(err)}`;
     }
     return err.detail;
   }

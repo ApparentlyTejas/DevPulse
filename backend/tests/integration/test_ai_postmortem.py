@@ -15,6 +15,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.modules.ai import service as ai_service
+from tests.ai_fakes import FakeClient, FakeMessage, FakeMessages, FakeTextBlock, patch_claude
 
 pytestmark = pytest.mark.integration
 
@@ -22,36 +23,6 @@ AUTH = "/api/v1/auth"
 ORGS = "/api/v1/organizations"
 
 _INC_PAYLOAD = {"title": "Database is slow", "severity": "sev2"}
-
-
-class _FakeTextBlock:
-    def __init__(self, text: str) -> None:
-        self.type = "text"
-        self.text = text
-
-
-class _FakeMessage:
-    def __init__(self, content: list[Any]) -> None:
-        self.content = content
-
-
-class _FakeMessages:
-    def __init__(self, response: _FakeMessage | Exception) -> None:
-        self._response = response
-
-    async def create(self, **_kwargs: object) -> _FakeMessage:
-        if isinstance(self._response, Exception):
-            raise self._response
-        return self._response
-
-
-class _FakeClient:
-    def __init__(self, response: _FakeMessage | Exception) -> None:
-        self.messages = _FakeMessages(response)
-
-
-def _patch_claude(monkeypatch: pytest.MonkeyPatch, response: _FakeMessage | Exception) -> None:
-    monkeypatch.setattr(ai_service, "get_claude_client", lambda _settings: _FakeClient(response))
 
 
 async def _setup(client: AsyncClient, email: str, org_slug: str) -> tuple[str, str, str]:
@@ -85,9 +56,9 @@ def _triage_url(org_id: str, incident_id: str) -> str:
 async def test_postmortem_returns_201_and_persists(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_claude(
+    patch_claude(
         monkeypatch,
-        _FakeMessage([_FakeTextBlock("## Summary\nDatabase was slow.\n")]),
+        FakeMessage([FakeTextBlock("## Summary\nDatabase was slow.\n")]),
     )
     token, org_id, incident_id = await _setup(client, "pm-happy@example.com", "pm-happy")
 
@@ -113,13 +84,13 @@ async def test_postmortem_returns_201_and_persists(
 async def test_postmortem_history_orders_newest_first(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_claude(monkeypatch, _FakeMessage([_FakeTextBlock("first draft")]))
+    patch_claude(monkeypatch, FakeMessage([FakeTextBlock("first draft")]))
     token, org_id, incident_id = await _setup(client, "pm-history@example.com", "pm-history")
     hdrs = {"Authorization": f"Bearer {token}"}
 
     first = await client.post(_postmortem_url(org_id, incident_id), headers=hdrs)
 
-    _patch_claude(monkeypatch, _FakeMessage([_FakeTextBlock("second draft")]))
+    patch_claude(monkeypatch, FakeMessage([FakeTextBlock("second draft")]))
     second = await client.post(_postmortem_url(org_id, incident_id), headers=hdrs)
 
     listed = await client.get(_postmortem_url(org_id, incident_id), headers=hdrs)
@@ -136,17 +107,17 @@ async def test_postmortem_prompt_includes_triage_history_and_resolution_state(
     into the prompt, in chronological order for triages."""
     captured: dict[str, Any] = {}
 
-    class _CapturingMessages(_FakeMessages):
-        async def create(self, **kwargs: object) -> _FakeMessage:
+    class _CapturingMessages(FakeMessages):
+        async def create(self, **kwargs: object) -> FakeMessage:
             captured.update(kwargs)
             return await super().create(**kwargs)
 
-    class _CapturingClient(_FakeClient):
-        def __init__(self, response: _FakeMessage) -> None:
+    class _CapturingClient(FakeClient):
+        def __init__(self, response: FakeMessage) -> None:
             super().__init__(response)
             self.messages = _CapturingMessages(response)
 
-    def patch_capturing(response: _FakeMessage) -> None:
+    def patch_capturing(response: FakeMessage) -> None:
         monkeypatch.setattr(
             ai_service, "get_claude_client", lambda _settings: _CapturingClient(response)
         )
@@ -162,7 +133,7 @@ async def test_postmortem_prompt_includes_triage_history_and_resolution_state(
             self.input = input_
 
     patch_capturing(
-        _FakeMessage(
+        FakeMessage(
             [
                 _ToolBlock(
                     {
@@ -176,7 +147,7 @@ async def test_postmortem_prompt_includes_triage_history_and_resolution_state(
     )
     await client.post(_triage_url(org_id, incident_id), headers=hdrs)
 
-    patch_capturing(_FakeMessage([_FakeTextBlock("## Summary\n...")]))
+    patch_capturing(FakeMessage([FakeTextBlock("## Summary\n...")]))
     resp = await client.post(_postmortem_url(org_id, incident_id), headers=hdrs)
     assert resp.status_code == 201
 
@@ -192,17 +163,17 @@ async def test_postmortem_prompt_includes_service_description_and_resolved_time(
     """Covers the resolved/service/description branches of the prompt builder."""
     captured: dict[str, Any] = {}
 
-    class _CapturingMessages(_FakeMessages):
-        async def create(self, **kwargs: object) -> _FakeMessage:
+    class _CapturingMessages(FakeMessages):
+        async def create(self, **kwargs: object) -> FakeMessage:
             captured.update(kwargs)
             return await super().create(**kwargs)
 
-    class _CapturingClient(_FakeClient):
-        def __init__(self, response: _FakeMessage) -> None:
+    class _CapturingClient(FakeClient):
+        def __init__(self, response: FakeMessage) -> None:
             super().__init__(response)
             self.messages = _CapturingMessages(response)
 
-    response = _FakeMessage([_FakeTextBlock("## Summary\n...")])
+    response = FakeMessage([FakeTextBlock("## Summary\n...")])
     monkeypatch.setattr(
         ai_service, "get_claude_client", lambda _settings: _CapturingClient(response)
     )
@@ -245,17 +216,17 @@ async def test_postmortem_on_incident_without_triages_notes_no_triage_runs(
 ) -> None:
     captured: dict[str, Any] = {}
 
-    class _CapturingMessages(_FakeMessages):
-        async def create(self, **kwargs: object) -> _FakeMessage:
+    class _CapturingMessages(FakeMessages):
+        async def create(self, **kwargs: object) -> FakeMessage:
             captured.update(kwargs)
             return await super().create(**kwargs)
 
-    class _CapturingClient(_FakeClient):
-        def __init__(self, response: _FakeMessage) -> None:
+    class _CapturingClient(FakeClient):
+        def __init__(self, response: FakeMessage) -> None:
             super().__init__(response)
             self.messages = _CapturingMessages(response)
 
-    response = _FakeMessage([_FakeTextBlock("## Summary\n...")])
+    response = FakeMessage([FakeTextBlock("## Summary\n...")])
     monkeypatch.setattr(
         ai_service, "get_claude_client", lambda _settings: _CapturingClient(response)
     )
@@ -280,7 +251,7 @@ async def test_postmortem_unknown_org_returns_404(
 ) -> None:
     import uuid
 
-    _patch_claude(monkeypatch, _FakeMessage([_FakeTextBlock("x")]))
+    patch_claude(monkeypatch, FakeMessage([FakeTextBlock("x")]))
     reg = await client.post(
         AUTH + "/register", json={"email": "pm-noorg@example.com", "password": "password99"}
     )
@@ -298,7 +269,7 @@ async def test_postmortem_unknown_incident_returns_404(
 ) -> None:
     import uuid
 
-    _patch_claude(monkeypatch, _FakeMessage([_FakeTextBlock("x")]))
+    patch_claude(monkeypatch, FakeMessage([FakeTextBlock("x")]))
     reg = await client.post(
         AUTH + "/register", json={"email": "pm-noinc@example.com", "password": "password99"}
     )
@@ -317,7 +288,7 @@ async def test_postmortem_claude_api_error_returns_502(
     import httpx
     from anthropic import APIConnectionError
 
-    _patch_claude(monkeypatch, APIConnectionError(request=httpx.Request("POST", "http://test")))
+    patch_claude(monkeypatch, APIConnectionError(request=httpx.Request("POST", "http://test")))
     token, org_id, incident_id = await _setup(client, "pm-apierr@example.com", "pm-apierr")
 
     resp = await client.post(
@@ -330,7 +301,7 @@ async def test_postmortem_no_text_content_returns_502(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Covers the branch where Claude's response carries no text block at all."""
-    _patch_claude(monkeypatch, _FakeMessage([]))
+    patch_claude(monkeypatch, FakeMessage([]))
     token, org_id, incident_id = await _setup(client, "pm-notext@example.com", "pm-notext")
 
     resp = await client.post(

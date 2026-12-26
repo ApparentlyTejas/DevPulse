@@ -113,6 +113,11 @@ class DevPulseClient:
             "GET", f"{self._org_path}/incidents/{incident_id}/postmortem"
         )
 
+    async def find_similar_incidents(self, incident_id: UUID) -> list[dict[str, Any]]:
+        return await self._request(  # type: ignore[no-any-return]
+            "GET", f"{self._org_path}/incidents/{incident_id}/similar"
+        )
+
     # --------------------------------------------------------------- services
 
     async def list_services(self) -> list[dict[str, Any]]:

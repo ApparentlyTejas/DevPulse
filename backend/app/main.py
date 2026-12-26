@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
+from arq import create_pool
+from arq.connections import ArqRedis
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -21,24 +23,32 @@ from app.db.engine import create_engine
 from app.db.health import check_database, check_redis
 from app.db.redis import create_redis
 from app.db.session import build_sessionmaker
+from app.workers.queue import arq_redis_settings
+from app.workers.serialization import job_deserializer, job_serializer
 
 logger = get_logger(__name__)
+
+
+async def _create_arq_pool(settings: Settings) -> ArqRedis | None:
+    """The API never loads the model; it only enqueues index jobs for the worker."""
+    if not settings.embeddings.enabled:
+        return None
+    try:
+        return await create_pool(
+            arq_redis_settings(settings, conn_retries=0),
+            job_serializer=job_serializer,
+            job_deserializer=job_deserializer,
+        )
+    except Exception as exc:
+        # Indexing is best effort: the reconciler heals anything missed.
+        logger.warning("arq.pool_unavailable", error=type(exc).__name__)
+        return None
 
 
 def _build_lifespan(
     settings: Settings,
 ) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
-    """Build the lifespan context manager bound to a specific `Settings`.
-
-    Bug fix: this used to be a module-level `lifespan` function that called
-    `get_settings()` directly, ignoring whatever `Settings` was passed into
-    `create_app(settings=...)`. That broke the documented contract ("passing
-    settings explicitly is useful in tests") — a caller building the app with
-    test settings (e.g. pointed at a testcontainer Postgres/Redis) would still
-    have startup silently connect using the globally cached `get_settings()`
-    env-derived settings instead. Closing over the actual `settings` passed to
-    `create_app` fixes that.
-    """
+    """Build the lifespan context manager bound to the `Settings` given to `create_app`."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -59,20 +69,23 @@ def _build_lifespan(
             debug=settings.app_debug,
         )
 
-        # --- DB engine + sessionmaker ---
         engine = create_engine(settings)
         sessionmaker = build_sessionmaker(engine)
         app.state.db_engine = engine
         app.state.db_sessionmaker = sessionmaker
 
-        # --- Redis ---
         redis_client = create_redis(settings)
         app.state.redis = redis_client
+
+        arq_pool = await _create_arq_pool(settings)
+        app.state.arq_pool = arq_pool
 
         try:
             yield
         finally:
             logger.info("app.shutdown")
+            if arq_pool is not None:
+                await arq_pool.aclose()
             await redis_client.aclose()
             await engine.dispose()
 
@@ -104,7 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     _configure_cors(app, settings)
-    _register_health_endpoints(app)
+    _register_health_endpoints(app, settings)
     app.include_router(api_router, prefix=settings.api.v1_prefix)
 
     return app
@@ -124,7 +137,7 @@ def _configure_cors(app: FastAPI, settings: Settings) -> None:
     )
 
 
-def _register_health_endpoints(app: FastAPI) -> None:
+def _register_health_endpoints(app: FastAPI, settings: Settings) -> None:
     """Liveness + readiness probes.
 
     /healthz: process is alive — never depends on external services.
@@ -143,11 +156,17 @@ def _register_health_endpoints(app: FastAPI) -> None:
         redis_result = await check_redis(app.state.redis)
 
         overall_ok = db_result["status"] == "ok" and redis_result["status"] == "ok"
+        # Informational only: similarity never changes the status code.
+        similarity_status = "enabled" if settings.embeddings.enabled else "disabled"
         return JSONResponse(
             status_code=status.HTTP_200_OK if overall_ok else status.HTTP_503_SERVICE_UNAVAILABLE,
             content={
                 "status": "ready" if overall_ok else "not_ready",
-                "checks": {"db": db_result, "redis": redis_result},
+                "checks": {
+                    "db": db_result,
+                    "redis": redis_result,
+                    "similarity": {"status": similarity_status},
+                },
                 "version": __version__,
             },
         )

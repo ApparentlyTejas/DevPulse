@@ -41,7 +41,7 @@ async def test_check_database_error_on_connect_failure() -> None:
     result = await check_database(engine)
 
     assert result["status"] == "error"
-    assert "could not connect" in (result["detail"] or "")
+    assert result["detail"] == "ConnectionRefusedError"
 
 
 async def test_check_database_error_on_execute_failure() -> None:
@@ -58,7 +58,7 @@ async def test_check_database_error_on_execute_failure() -> None:
     result = await check_database(engine)
 
     assert result["status"] == "error"
-    assert "syntax error" in (result["detail"] or "")
+    assert result["detail"] == "RuntimeError"
 
 
 # ---------------------------------------------------------------------------
@@ -101,4 +101,24 @@ async def test_check_redis_connection_failure_is_error() -> None:
     result = await check_redis(client)
 
     assert result["status"] == "error"
-    assert "Connection refused" in (result["detail"] or "")
+    assert result["detail"] == "ConnectionError"
+
+
+async def test_check_redis_detail_is_the_exception_class_only() -> None:
+    client = AsyncMock()
+    client.ping.side_effect = ConnectionError("AUTH failed for hunter2-hunter2")
+
+    result = await check_redis(client)
+
+    assert result == {"status": "error", "detail": "ConnectionError"}
+    assert "hunter2" not in str(result)
+
+
+async def test_check_database_detail_is_the_exception_class_only() -> None:
+    engine = MagicMock()
+    engine.connect.side_effect = ConnectionRefusedError("postgresql://u:hunter2@db:5432/x")
+
+    result = await check_database(engine)
+
+    assert result == {"status": "error", "detail": "ConnectionRefusedError"}
+    assert "hunter2" not in str(result)

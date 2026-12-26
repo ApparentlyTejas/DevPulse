@@ -43,6 +43,7 @@ dependencies = [
     "anthropic>=0.39,<1",
     "mcp>=1.0.0",                            # MCP Python SDK
     "email-validator>=2.1,<3",
+    "fastembed==0.10.0",
 ]
 
 [project.optional-dependencies]
@@ -72,6 +73,8 @@ include = ["app*", "mcp_server*"]
 
 [project.scripts]
 devpulse-mcp = "mcp_server.server:main"
+devpulse-download-models = "app.modules.similarity.cli:download_models_main"
+devpulse-reindex-embeddings = "app.modules.similarity.cli:reindex_main"
 
 # ============================================================================
 # Ruff — lint + format. Replaces flake8, isort, black, pyupgrade, and more.
@@ -108,6 +111,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]   # asserts are fine in tests
 "alembic/env.py" = ["E402"]
+"app/modules/similarity/cli.py" = ["T201"]  # CLI output goes to stdout/stderr
 
 [tool.ruff.format]
 quote-style = "double"
@@ -126,7 +130,7 @@ exclude = ["alembic/versions/", "tests/"]
 disallow_untyped_decorators = false  # FastAPI's decorators don't carry types well
 
 [[tool.mypy.overrides]]
-module = ["apscheduler.*"]
+module = ["apscheduler.*", "pgvector.*", "fastembed.*"]
 ignore_missing_imports = true
 
 # ============================================================================
@@ -145,6 +149,11 @@ addopts = [
 markers = [
     "integration: requires Postgres/Redis (slower)",
     "e2e: full-stack end-to-end",
+    "realmodels: loads real models (opt-in, DEVPULSE_REAL_MODELS=1)",
+]
+filterwarnings = [
+    # testcontainers' own use of its deprecated wait decorator; not ours to fix.
+    "ignore:The @wait_container_is_ready decorator is deprecated:DeprecationWarning",
 ]
 
 [tool.coverage.run]

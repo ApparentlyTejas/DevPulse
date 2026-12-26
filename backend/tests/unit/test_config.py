@@ -13,6 +13,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from app.core.config import SecuritySettings, Settings
+from tests.unit.conftest import prod_settings
 
 
 def test_default_secret_is_fine_outside_prod() -> None:
@@ -23,25 +24,22 @@ def test_default_secret_is_fine_outside_prod() -> None:
 
 def test_default_secret_rejected_in_prod() -> None:
     with pytest.raises(ValidationError, match="SECURITY_JWT_SECRET"):
-        Settings(app_env="prod")
+        prod_settings(security=SecuritySettings())
 
 
 def test_documented_env_example_placeholder_rejected_in_prod() -> None:
     with pytest.raises(ValidationError, match="SECURITY_JWT_SECRET"):
-        Settings(
-            app_env="prod",
-            security=SecuritySettings(jwt_secret=SecretStr("change-me-to-a-long-random-string")),
+        prod_settings(
+            security=SecuritySettings(jwt_secret=SecretStr("change-me-to-a-long-random-string"))
         )
 
 
 def test_short_secret_rejected_in_prod() -> None:
     with pytest.raises(ValidationError, match="SECURITY_JWT_SECRET"):
-        Settings(app_env="prod", security=SecuritySettings(jwt_secret=SecretStr("short")))
+        prod_settings(security=SecuritySettings(jwt_secret=SecretStr("short")))
 
 
 def test_real_secret_accepted_in_prod() -> None:
     real_secret = "a" * 32
-    settings = Settings(
-        app_env="prod", security=SecuritySettings(jwt_secret=SecretStr(real_secret))
-    )
+    settings = prod_settings(security=SecuritySettings(jwt_secret=SecretStr(real_secret)))
     assert settings.security.jwt_secret.get_secret_value() == real_secret

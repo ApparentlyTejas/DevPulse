@@ -24,6 +24,7 @@ import {
   type IncidentStatus,
 } from "../lib/api/incidents";
 import { useOrg } from "../lib/org-context";
+import { SEVERITY_DOT_CLASS } from "../lib/severity";
 
 const PAGE_LIMIT = 20;
 
@@ -35,17 +36,6 @@ const STATUS_OPTIONS: IncidentStatus[] = [
   "resolved",
 ];
 const SEVERITY_OPTIONS: IncidentSeverity[] = ["sev1", "sev2", "sev3", "sev4"];
-
-// Exact severity-to-color mapping per the design spec: sev1 is critical
-// red, sev2 orange, sev3 blue, sev4 gets no color (ink at reduced
-// opacity). Color is signal here (the row's severity), not decoration --
-// this dot is the only saturated color used on the page.
-const SEVERITY_DOT_CLASS: Record<IncidentSeverity, string> = {
-  sev1: "bg-critical",
-  sev2: "bg-accent-orange",
-  sev3: "bg-accent-blue",
-  sev4: "bg-ink/40",
-};
 
 export function IncidentsListPage() {
   const { selectedOrgId } = useOrg();

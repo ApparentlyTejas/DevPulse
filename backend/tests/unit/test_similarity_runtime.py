@@ -1,0 +1,167 @@
+import asyncio
+import threading
+import time
+
+import pytest
+
+from app.modules.similarity.models import EMBEDDING_DIM
+from app.modules.similarity.runtime import (
+    Embedder,
+    RuntimeState,
+    SimilarityNotReadyError,
+    SimilarityRuntime,
+    get_runtime,
+    set_runtime,
+)
+from tests.similarity_fakes import FakeEmbedder, make_ready_runtime
+
+
+async def test_embed_before_ready_raises() -> None:
+    rt = SimilarityRuntime(FakeEmbedder)
+    assert rt.state is RuntimeState.LOADING
+    with pytest.raises(SimilarityNotReadyError):
+        await rt.embed(["x"])
+    rt.shutdown()
+
+
+async def test_ready_after_loading_and_vector_dim() -> None:
+    rt = await make_ready_runtime()
+    assert rt.state is RuntimeState.READY
+    vecs = await rt.embed(["hello world", "db slow"])
+    assert len(vecs) == 2 and len(vecs[0]) == EMBEDDING_DIM
+    rt.shutdown()
+
+
+async def test_start_loading_is_idempotent() -> None:
+    calls = 0
+
+    def load() -> Embedder:
+        nonlocal calls
+        calls += 1
+        return FakeEmbedder()
+
+    rt = SimilarityRuntime(load)
+    rt.start_loading()
+    rt.start_loading()
+    assert await rt.wait_ready(10.0)
+    assert calls == 1
+    rt.shutdown()
+
+
+async def test_load_failure_sets_failed() -> None:
+    def load() -> Embedder:
+        raise RuntimeError("boom")
+
+    rt = SimilarityRuntime(load)
+    rt.start_loading()
+    assert await rt.wait_ready(10.0) is False
+    assert rt.state is RuntimeState.FAILED
+    with pytest.raises(SimilarityNotReadyError):
+        await rt.embed(["x"])
+    rt.shutdown()
+
+
+async def test_inference_runs_one_at_a_time() -> None:
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+
+    class Slow:
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.02)
+            with lock:
+                active -= 1
+            return [[0.0] for _ in texts]
+
+    rt = SimilarityRuntime(Slow)
+    rt.start_loading()
+    assert await rt.wait_ready(10.0)
+    await asyncio.gather(*(rt.embed(["a"]) for _ in range(5)))
+    assert peak == 1
+    rt.shutdown()
+
+
+def test_get_set_runtime() -> None:
+    assert get_runtime() is None
+    rt = SimilarityRuntime(FakeEmbedder)
+    set_runtime(rt)
+    assert get_runtime() is rt
+    set_runtime(None)
+    assert get_runtime() is None
+    rt.shutdown()
+
+
+def _patch_loader(monkeypatch: pytest.MonkeyPatch, verify_ok_after_download: bool) -> list[str]:
+    from app.modules.similarity import fastembed_models as fm
+
+    calls: list[str] = []
+    downloaded: set[str] = set()
+
+    def fake_download(name: str, cache_dir: str) -> None:
+        calls.append("download")
+        downloaded.add(name)
+
+    def fake_verify(cache_dir: str, name: str, manifest: dict[str, dict[str, str]]) -> None:
+        calls.append("verify")
+        if name not in downloaded or not verify_ok_after_download:
+            raise fm.ModelVerificationError("bad")
+
+    class Stub:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            calls.append("construct")
+
+    monkeypatch.setattr(fm, "download_embedder_files", fake_download)
+    monkeypatch.setattr(fm, "verify_model_files", fake_verify)
+    monkeypatch.setattr(fm, "load_manifest", lambda: {"e": {"f": "1"}})
+    monkeypatch.setattr(fm, "FastembedEmbedder", Stub)
+    return calls
+
+
+async def test_missing_files_are_downloaded_verified_then_constructed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import EmbeddingSettings
+    from app.modules.similarity.runtime import build_fastembed_runtime
+
+    calls = _patch_loader(monkeypatch, verify_ok_after_download=True)
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e"))
+    rt.start_loading()
+    assert await rt.wait_ready(5)
+    assert calls == ["verify", "download", "verify", "construct"]
+    rt.shutdown()
+
+
+async def test_verify_failure_after_download_fails_and_never_constructs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import EmbeddingSettings
+    from app.modules.similarity.runtime import RuntimeState, build_fastembed_runtime
+
+    calls = _patch_loader(monkeypatch, verify_ok_after_download=False)
+    rt = build_fastembed_runtime(EmbeddingSettings(embed_model="e"))
+    rt.start_loading()
+    assert not await rt.wait_ready(5)
+    assert rt.state is RuntimeState.FAILED
+    assert "construct" not in calls
+    rt.shutdown()
+
+
+def test_embedder_constructor_never_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fastembed
+
+    from app.modules.similarity.fastembed_models import FastembedEmbedder
+
+    seen: dict[str, object] = {}
+
+    class Recorder:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(fastembed, "TextEmbedding", Recorder)
+    FastembedEmbedder("e", "/cache")
+    assert seen["local_files_only"] is True
+    assert seen["cache_dir"] == "/cache"

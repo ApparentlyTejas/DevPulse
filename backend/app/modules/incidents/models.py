@@ -11,7 +11,7 @@ import enum
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -90,6 +90,16 @@ class Incident(Base, TimestampMixin):
         server_default=text("'open'"),
     )
     resolved_at: Mapped[None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Bumped inside every UPDATE (`SET version = incidents.version + 1`), so the
+    # row lock serializes it. Indexing uses it to order writes; it is a plain
+    # column, not the mapper's version_id_col, so concurrent edits never raise.
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default=text("1"),
+        onupdate=text("incidents.version + 1"),
+    )
 
     service: Mapped[Service | None] = relationship(back_populates="incidents")
     creator: Mapped[User | None] = relationship("User")

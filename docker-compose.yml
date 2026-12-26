@@ -29,8 +29,9 @@ services:
       # Init scripts only run on a fresh data volume.
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
-      # Expose to host so you can use `psql` / a GUI from your laptop.
-      - "5432:5432"
+      # Localhost only, for host tools such as psql or a GUI. Not reachable
+      # from other machines on the network.
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./infrastructure/docker/postgres/init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
@@ -50,9 +51,28 @@ services:
     image: redis:7-alpine
     container_name: devpulse-redis
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    # The "devpulse" default matches POSTGRES_PASSWORD and is for local use only.
+    # Production must set a strong REDIS_PASSWORD (16+ characters): the app refuses
+    # to start with a missing or placeholder one when APP_ENV=prod.
+    # The password reaches redis-server as config on stdin, so it never appears on a
+    # command line (ps, /proc). `exec` makes redis-server PID 1, so it gets SIGTERM
+    # and shuts down cleanly; the image entrypoint still drops to the redis user.
+    # `$$` stops Compose interpolating; the shell reads the container's env var.
+    command:
+      - sh
+      - -c
+      - |
+        exec docker-entrypoint.sh redis-server - --save 60 1 --loglevel warning <<EOF
+        requirepass $$REDIS_PASSWORD
+        EOF
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
+      # redis-cli reads this, so the healthcheck and `make redis-cli` authenticate
+      # without the password appearing on a command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-devpulse}
     ports:
-      - "6379:6379"
+      # Localhost only, for host tools such as redis-cli (it needs the password).
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -80,6 +100,10 @@ services:
       # inside the Compose network regardless of what's in .env.
       POSTGRES_HOST: postgres
       REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
+      # The API only enqueues index jobs and never loads the model, so it has no
+      # model cache and needs no extra memory for one.
+      EMBEDDINGS_ENABLED: "true"
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -91,18 +115,47 @@ services:
       - devpulse
 
   # ---------------------------------------------------------------------------
-  # Background worker (APScheduler + arq). Disabled until Phase 1, step 11+.
-  # Declared here so the topology is visible from day one.
+  # Background worker (arq): the only process that loads the embedding model.
+  # It indexes incidents and runs the reconciler. At startup it verifies the
+  # model files (downloading them into the model-cache volume on first start)
+  # and exits non-zero if that fails, so `restart: unless-stopped` retries.
+  # To avoid a slow first start, populate the cache beforehand with
+  #   docker compose run --rm worker devpulse-download-models
   # ---------------------------------------------------------------------------
-  # worker:
-  #   build: { context: ./backend, dockerfile: Dockerfile }
-  #   image: devpulse-backend:local
-  #   command: ["python", "-m", "app.workers.scheduler"]
-  #   env_file: [.env]
-  #   depends_on:
-  #     postgres: { condition: service_healthy }
-  #     redis:    { condition: service_healthy }
-  #   networks: [devpulse]
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: devpulse-backend:local
+    container_name: devpulse-worker
+    restart: unless-stopped
+    command: ["arq", "app.workers.settings.WorkerSettings"]
+    # The image healthcheck probes the API port, which the worker does not serve,
+    # so use arq's own check (it reads a Redis key the worker refreshes every 30s).
+    healthcheck:
+      test: ["CMD", "arq", "--check", "app.workers.settings.WorkerSettings"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start may download the model (about 1.1 GB) before the worker is up.
+      start_period: 600s
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-devpulse}
+      EMBEDDINGS_ENABLED: "true"
+      EMBEDDINGS_CACHE_DIR: /models
+    volumes:
+      - model-cache:/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - devpulse
 
   # ---------------------------------------------------------------------------
   # MCP server. Wired up in Phase 2, step 17.
@@ -123,6 +176,8 @@ volumes:
     name: devpulse_postgres_data
   redis-data:
     name: devpulse_redis_data
+  model-cache:
+    name: devpulse_model_cache
 
 # -----------------------------------------------------------------------------
 # Single user-defined network. Services find each other by service name.
